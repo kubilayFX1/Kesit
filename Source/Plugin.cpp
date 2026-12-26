@@ -74,13 +74,16 @@ static void apply (AudioBuffer<float>& out, const Region& r, double sr)
         return;
 
     const float amount = jlimit (0.0f, 1.0f, r.amount);
-    const float drive = jlimit (0.0f, 1.0f, r.drive);
+    const float drive  = jlimit (0.0f, 1.0f, r.drive);
     const float bright = jlimit (0.0f, 1.0f, r.bright);
-    const double bpm = jlimit (40.0, 240.0, (double) r.bpm);
-    const int beat = jmax (64, (int) (sr * 60.0 / bpm));
-    const int eighth = jmax (64, beat / 2);
-    const int sixteenth = jmax (64, beat / 4);
-    const int thirtySecond = jmax (64, beat / 8);
+    const double bpm   = jlimit (40.0, 240.0, (double) r.bpm);
+
+    const int beat = jmax (64, (int) std::round (sr * 60.0 / bpm));
+    const int division = amount > 0.85f ? 16
+                       : amount > 0.65f ? 8
+                       : amount > 0.40f ? 4 : 2;
+    const int stutterSlice = jmax (64, beat / division);
+    const int echoSpacing = jmax (64, beat / 2);
 
     for (int c = 0; c < out.getNumChannels(); ++c)
     {
@@ -89,13 +92,19 @@ static void apply (AudioBuffer<float>& out, const Region& r, double sr)
         std::vector<float> processed (input);
         const float* d = input.data();
 
-        float low = 0.0f, hp = 0.0f, lp = 0.0f;
-        float wowPhase = 0.0f;
+        float low = 0.0f;
+        float hp = 0.0f;
+        float lp = 0.0f;
         double tapePosition = 0.0;
+        double wowPhase = 0.0;
 
         const float hpA = (float) std::exp (-MathConstants<double>::twoPi * 320.0 / sr);
         const float lpA = (float) std::exp (-MathConstants<double>::twoPi * 3400.0 / sr);
-        const float fadeLen = (float) jmax (32.0, sr * 0.008);
+        const int fadeLen = jmax (32, (int) (sr * 0.008));
+
+        // Throw: grab the end of the selected phrase, not the entire region.
+        const int throwLength = jlimit (64, len, (int) (sr * 0.18));
+        const int throwSourceStart = len - throwLength;
 
         for (int i = 0; i < len; ++i)
         {
@@ -104,47 +113,64 @@ static void apply (AudioBuffer<float>& out, const Region& r, double sr)
 
             switch (r.fx)
             {
-                case 0: // Reverse: ters okuma, kenarlarda kısa crossfade
+                case 0: // Reverse
                 {
                     const float reversed = d[len - 1 - i];
                     y = x + amount * (reversed - x);
                     break;
                 }
 
-                case 2: // Stutter: grid'e kilitli, kısa ve net tekrarlar
+                case 1: // Throw: original phrase remains unchanged; echoes are added after it.
+                    y = x;
+                    break;
+
+                case 2: // Stutter: repeat the first slice of every beat on a tempo grid.
                 {
-                    const int unit = amount > 0.82f ? sixteenth
-                                   : amount > 0.55f ? eighth : beat;
-                    const int slice = jmax (64, unit / (amount > 0.9f ? 2 : 1));
-                    const int local = i % slice;
-                    y = readAt (d, len, (double) (i - local) + local);
+                    const int beatStart = (i / beat) * beat;
+                    const int withinBeat = i - beatStart;
+                    const int sourceInBeat = jmin (stutterSlice - 1, withinBeat % stutterSlice);
+                    const int sourceIndex = jmin (len - 1, beatStart + sourceInBeat);
+
+                    float repeated = d[sourceIndex];
+
+                    // Tiny edge fade prevents clicks at each repeated slice boundary.
+                    const int edge = jmin (48, jmax (8, stutterSlice / 8));
+                    const int inSlice = withinBeat % stutterSlice;
+                    const int fromEnd = stutterSlice - 1 - inSlice;
+                    const float fadeIn = jmin (1.0f, (float) inSlice / (float) edge);
+                    const float fadeOut = jmin (1.0f, (float) fromEnd / (float) edge);
+                    const float edgeFade = jmin (fadeIn, fadeOut);
+
+                    y = x + amount * edgeFade * (repeated - x);
                     break;
                 }
 
-                case 3: // Tape: tape speed drift + wow/flutter
+                case 3: // Tape: gentle speed instability, wow/flutter and saturation.
                 {
-                    const float t = (float) i / (float) len;
-                    const float wow = std::sin (wowPhase) * (0.0015f + amount * 0.009f);
-                    const float flutter = std::sin (wowPhase * 7.13f) * (0.0003f + amount * 0.0015f);
-                    const double speed = 1.0 - amount * 0.10 + wow + flutter;
-                    tapePosition += jmax (0.72, speed);
-                    y = readAt (d, len, std::fmod (tapePosition, (double) len));
-                    wowPhase += (float) (MathConstants<double>::twoPi * (0.35 + amount * 1.7) / sr);
-                    y = y * (1.0f - amount * 0.18f)
-                      + std::tanh (y * (1.0f + amount * 5.0f)) * amount * 0.18f;
+                    const double wow = std::sin (wowPhase) * (0.0015 + amount * 0.0060);
+                    const double flutter = std::sin (wowPhase * 7.13) * (0.0002 + amount * 0.0010);
+                    const double speed = jlimit (0.94, 1.02, 1.0 - amount * 0.025 + wow + flutter);
+
+                    tapePosition += speed;
+                    y = readAt (d, len, jlimit (0.0, (double) len - 1.001, tapePosition));
+
+                    const float saturation = std::tanh (y * (1.0f + amount * 5.0f));
+                    y = y * (1.0f - amount * 0.22f) + saturation * amount * 0.22f;
+                    wowPhase += MathConstants<double>::twoPi * (0.35 + amount * 2.0) / sr;
                     break;
                 }
 
-                case 4: // Demon: güçlü pitch down + saturation
+                case 4: // Demon: pitch down/up plus stronger saturation.
                 {
-                    const double ratio = std::pow (2.0, (double) r.pitch / 12.0);
+                    const double semitones = jlimit (-24.0, 12.0, (double) r.pitch);
+                    const double ratio = std::pow (2.0, semitones / 12.0);
                     const float pitched = shifted (d, len, i, ratio, sr * 0.075);
-                    const float grit = std::tanh (pitched * (1.0f + amount * 18.0f));
-                    y = pitched * (1.0f - amount * 0.35f) + grit * amount * 0.35f;
+                    const float grit = std::tanh (pitched * (1.0f + amount * 20.0f));
+                    y = pitched * (1.0f - amount * 0.30f) + grit * amount * 0.30f;
                     break;
                 }
 
-                case 5: // Doubler: stereo micro-delay + subtle pitch spread
+                case 5: // Doubler: stereo micro-delay with subtle pitch spread.
                 {
                     const int delay = (int) (sr * (c == 0 ? 0.016 : 0.024));
                     const int readIndex = jmax (0, i - delay);
@@ -154,12 +180,12 @@ static void apply (AudioBuffer<float>& out, const Region& r, double sr)
                     break;
                 }
 
-                case 6: // Phone: gerçek band-pass yaklaşımı + hafif drive
+                case 6: // Phone: band-pass voice with controlled drive.
                 {
                     hp = hpA * hp + (1.0f - hpA) * x;
                     const float highPassed = x - hp;
                     lp = lpA * lp + (1.0f - lpA) * highPassed;
-                    const float telephone = std::tanh (lp * (1.0f + amount * 2.5f));
+                    const float telephone = std::tanh (lp * (1.0f + amount * 3.0f));
                     y = x + amount * (telephone * 1.8f - x);
                     break;
                 }
@@ -168,9 +194,6 @@ static void apply (AudioBuffer<float>& out, const Region& r, double sr)
                     break;
             }
 
-            if (r.fx == 1) // Throw ana bölgeyi korur; yankılar aşağıda eklenir.
-                y = x;
-
             const float gain = 1.0f + 10.0f * drive;
             const float saturated = std::tanh (y * gain) / std::tanh (gain);
             y = y * (1.0f - drive) + saturated * drive;
@@ -178,37 +201,36 @@ static void apply (AudioBuffer<float>& out, const Region& r, double sr)
             low += 0.22f * (y - low);
             y += (y - low) * bright * 1.35f;
 
-            const float fadeIn = jmin (1.0f, (float) i / fadeLen);
-            const float fadeOut = jmin (1.0f, (float) (len - 1 - i) / fadeLen);
-            const float fade = jmin (fadeIn, fadeOut);
-            processed[(size_t) i] = x + fade * (y - x);
+            const float fadeIn = jmin (1.0f, (float) i / (float) fadeLen);
+            const float fadeOut = jmin (1.0f, (float) (len - 1 - i) / (float) fadeLen);
+            const float edgeFade = jmin (fadeIn, fadeOut);
+            processed[(size_t) i] = x + edgeFade * (y - x);
         }
 
         std::copy (processed.begin(), processed.end(), dst + r.a);
 
-        if (r.fx == 1) // Throw: senkronize, azalan 5 tekrar
+        if (r.fx == 1) // Throw: rhythmic repeats of the last ~180 ms.
         {
-            const int delay = jmax (64, eighth);
-            const int echoLength = jmin (len, jmax (delay, (int) (sr * 0.45)));
-            float gain = 0.72f * amount;
-
-            for (int repeat = 1; repeat <= 5; ++repeat)
+            float gain = 0.78f * amount;
+            for (int repeat = 1; repeat <= 6; ++repeat)
             {
-                const int start = r.b + repeat * delay;
+                const int start = r.b + repeat * echoSpacing;
                 if (start >= total)
                     break;
 
-                const int available = jmin (echoLength, total - start);
+                const int available = jmin (throwLength, total - start);
                 for (int i = 0; i < available; ++i)
                 {
-                    const float envelope = 1.0f - (float) i / (float) jmax (1, available);
-                    dst[start + i] += input[(size_t) (i % len)] * gain * envelope;
+                    const float fade = 1.0f - (float) i / (float) jmax (1, available);
+                    const float sample = input[(size_t) (throwSourceStart + i)];
+                    dst[start + i] += sample * gain * fade;
                 }
-                gain *= 0.62f;
+                gain *= 0.58f;
             }
         }
     }
 }
+
 
 struct Proc : AudioProcessor
 {
