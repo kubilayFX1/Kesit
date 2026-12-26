@@ -2,7 +2,25 @@
 using namespace juce;
 static String T (const char* s) { return String::fromUTF8 (s); }
 static const char* names[] = { "Reverse", "Throw", "Stutter", "Tape", "Demon", "Doubler", "Phone" };
+static const Colour fxColours[] = {
+    Colour (0xffa855f7),
+    Colour (0xff06b6d4),
+    Colour (0xfff59e0b),
+    Colour (0xff10b981),
+    Colour (0xffef4444),
+    Colour (0xffec4899),
+    Colour (0xff60a5fa)
+};
 
+static const float presets[7][5] = {
+    { 1.00f,   0, 0.00f, 0.00f, 120 },
+    { 0.72f,   0, 0.12f, 0.15f, 120 },
+    { 0.80f,   0, 0.08f, 0.10f, 120 },
+    { 0.75f,   0, 0.18f, 0.08f, 120 },
+    { 0.85f, -12, 0.45f, 0.20f, 120 },
+    { 0.70f,   0, 0.12f, 0.15f, 120 },
+    { 0.90f,   0, 0.15f, 0.00f, 120 }
+};
 struct Region { int a, b, fx; float amount, pitch, drive, bright, bpm; };
 
 static float readAt (const float* d, int n, double p)
@@ -143,148 +161,404 @@ struct Proc : AudioProcessor
     void setStateInformation (const void*, int) override {}
 };
 
+
 struct Editor : AudioProcessorEditor, DragAndDropContainer
 {
     Proc& p;
-    TextButton rec, open { T ("WAV aç") }, play { "Dinle / Dur" }, undo { "Geri al" }, save { "WAV kaydet" }, drag { T ("DAW'a sürükle") };
+
+    TextButton rec, open { T ("WAV aç") }, play { "Dinle / Dur" },
+        undo { "Geri al" }, save { "WAV kaydet" },
+        drag { T ("DAW'a sürükle") }, applyFx { T ("Efekti Uygula") };
+
     TextButton fx[7];
     Slider s[5];
     Label lab[5];
+
+    float settings[7][5] {};
     std::unique_ptr<FileChooser> chooser;
+
     Rectangle<int> wave { 20, 60, 720, 180 };
     int selA = 0, selB = 0, current = 0;
 
+    const char* paramNames[5] {
+        "Miktar", "Perde", "Doygunluk", "Parlaklık", "BPM"
+    };
+
     Editor (Proc& pr) : AudioProcessorEditor (pr), p (pr)
     {
-        for (auto* b : { &rec, &open, &play, &undo, &save, &drag }) addAndMakeVisible (b);
-        rec.setButtonText (p.recording ? "Durdur" : "Yakala");
+        setSize (760, 520);
+
         for (int i = 0; i < 7; ++i)
         {
+            for (int j = 0; j < 5; ++j)
+                settings[i][j] = presets[i][j];
+
             fx[i].setButtonText (names[i]);
-            fx[i].setColour (TextButton::buttonOnColourId, Colour (0xff1f9e89));
+            fx[i].setClickingTogglesState (true);
+            fx[i].setColour (TextButton::buttonColourId, Colour (0xff171923));
+            fx[i].setColour (TextButton::buttonOnColourId,
+                             fxColours[i].withAlpha (0.35f));
+            fx[i].setColour (TextButton::textColourOffId, Colours::white);
+            fx[i].setColour (TextButton::textColourOnId, Colours::white);
+
             addAndMakeVisible (fx[i]);
+
             fx[i].onClick = [this, i]
             {
+                saveCurrentSettings();
+
                 current = i;
-                for (int k = 0; k < 7; ++k) fx[k].setToggleState (k == i, dontSendNotification);
-                if (selB - selA < 64) return;
-                p.regions.push_back ({ selA, selB, i, (float) s[0].getValue(), (float) s[1].getValue(),
-                                       (float) s[2].getValue(), (float) s[3].getValue(), (float) s[4].getValue() });
-                p.render(); repaint();
+
+                for (int k = 0; k < 7; ++k)
+                    fx[k].setToggleState (k == i, dontSendNotification);
+
+                loadCurrentSettings();
+                updateColours();
+                repaint();
             };
         }
-        const char* t[] = { "Miktar", "Perde (Demon)", "Doygunluk", "Parlaklık", "BPM" };
-        const double v[] = { 0.7, -12, 0.2, 0.2, 120 };
+
         for (int i = 0; i < 5; ++i)
         {
-            s[i].setRange (i == 1 ? -24 : i == 4 ? 60 : 0, i == 1 ? 12 : i == 4 ? 200 : 1, i == 1 || i == 4 ? 1 : 0.01);
-            s[i].setValue (v[i]);
-            lab[i].setText (T (t[i]), dontSendNotification);
-            addAndMakeVisible (s[i]); addAndMakeVisible (lab[i]);
+            s[i].setRange (
+                i == 1 ? -24 : i == 4 ? 60 : 0,
+                i == 1 ? 12 : i == 4 ? 200 : 1,
+                i == 1 || i == 4 ? 1 : 0.01
+            );
+
+            s[i].setSliderStyle (Slider::RotaryHorizontalVerticalDrag);
+            s[i].setTextBoxStyle (Slider::TextBoxBelow, false, 76, 22);
+            s[i].setValue (settings[0][i]);
+
+            s[i].setColour (Slider::textBoxTextColourId, Colours::white);
+            s[i].setColour (Slider::textBoxBackgroundColourId, Colour (0xff171923));
+            s[i].setColour (Slider::textBoxOutlineColourId, Colour (0xff303040));
+            s[i].setColour (Slider::rotarySliderOutlineColourId, Colour (0xff303040));
+
+            lab[i].setText (T (paramNames[i]), dontSendNotification);
+            lab[i].setJustificationType (Justification::centred);
+            lab[i].setColour (Label::textColourId, Colours::white);
+
+            addAndMakeVisible (s[i]);
+            addAndMakeVisible (lab[i]);
         }
+
+        for (auto* b : { &rec, &open, &play, &undo, &save, &drag, &applyFx })
+            addAndMakeVisible (b);
+
+        rec.setButtonText (p.recording ? "Durdur" : "Yakala");
+
+        applyFx.setColour (TextButton::buttonColourId, Colour (0xff252039));
+        applyFx.setColour (TextButton::buttonOnColourId, fxColours[0]);
+        applyFx.setColour (TextButton::textColourOffId, Colours::white);
+        applyFx.setColour (TextButton::textColourOnId, Colours::white);
+
+        applyFx.onClick = [this]
+        {
+            saveCurrentSettings();
+
+            if (selB - selA < 64 || p.source.getNumSamples() == 0)
+                return;
+
+            p.regions.push_back ({
+                selA, selB, current,
+                settings[current][0],
+                settings[current][1],
+                settings[current][2],
+                settings[current][3],
+                settings[current][4]
+            });
+
+            p.render();
+            repaint();
+        };
+
+        updateColours();
+
         rec.onClick = [this]
         {
-            if (! p.recording) { p.playing = false; p.captured = 0; p.recording = true; rec.setButtonText ("Durdur"); return; }
-            p.recording = false; rec.setButtonText ("Yakala");
-            if (p.captured < 64) return;
+            if (! p.recording)
+            {
+                p.playing = false;
+                p.captured = 0;
+                p.recording = true;
+                rec.setButtonText ("Durdur");
+                return;
+            }
+
+            p.recording = false;
+            rec.setButtonText ("Yakala");
+
+            if (p.captured < 64)
+                return;
+
             AudioBuffer<float> b (2, p.captured.load());
-            for (int c = 0; c < 2; ++c) b.copyFrom (c, 0, p.capture, c, 0, b.getNumSamples());
-            p.setSource (std::move (b), p.sr); selA = selB = 0; repaint();
+
+            for (int c = 0; c < 2; ++c)
+                b.copyFrom (c, 0, p.capture, c, 0, b.getNumSamples());
+
+            p.setSource (std::move (b), p.sr);
+            selA = selB = 0;
+            repaint();
         };
+
         open.onClick = [this]
         {
-            chooser = std::make_unique<FileChooser> (T ("Ses dosyası seç"), File(), "*.wav");
-            chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles, [this] (const FileChooser& c)
-            {
-                AudioFormatManager m; m.registerBasicFormats();
-                std::unique_ptr<AudioFormatReader> r (m.createReaderFor (c.getResult()));
-                if (r == nullptr || r->lengthInSamples > r->sampleRate * 600) return;
-                AudioBuffer<float> b (2, (int) r->lengthInSamples);
-                r->read (&b, 0, b.getNumSamples(), 0, true, true);
-                p.setSource (std::move (b), r->sampleRate); selA = selB = 0; repaint();
-            });
+            chooser = std::make_unique<FileChooser> (
+                T ("Ses dosyası seç"), File(), "*.wav");
+
+            chooser->launchAsync (
+                FileBrowserComponent::openMode |
+                FileBrowserComponent::canSelectFiles,
+                [this] (const FileChooser& c)
+                {
+                    AudioFormatManager m;
+                    m.registerBasicFormats();
+
+                    std::unique_ptr<AudioFormatReader> r (
+                        m.createReaderFor (c.getResult()));
+
+                    if (r == nullptr || r->lengthInSamples > r->sampleRate * 600)
+                        return;
+
+                    AudioBuffer<float> b (2, (int) r->lengthInSamples);
+                    r->read (&b, 0, b.getNumSamples(), 0, true, true);
+
+                    p.setSource (std::move (b), r->sampleRate);
+                    selA = selB = 0;
+                    repaint();
+                });
         };
-        play.onClick = [this] { if (p.playing) { p.playing = false; return; }
-                                { const SpinLock::ScopedLockType l (p.lock); p.playPos = 0; } p.playing = true; };
-        undo.onClick = [this] { if (! p.regions.empty()) { p.regions.pop_back(); p.render(); repaint(); } };
+
+        play.onClick = [this]
+        {
+            if (p.playing)
+            {
+                p.playing = false;
+                return;
+            }
+
+            {
+                const SpinLock::ScopedLockType l (p.lock);
+                p.playPos = 0;
+            }
+
+            p.playing = true;
+        };
+
+        undo.onClick = [this]
+        {
+            if (! p.regions.empty())
+            {
+                p.regions.pop_back();
+                p.render();
+                repaint();
+            }
+        };
+
         save.onClick = [this]
         {
-            chooser = std::make_unique<FileChooser> ("Kaydet", File(), "*.wav");
-            chooser->launchAsync (FileBrowserComponent::saveMode | FileBrowserComponent::warnAboutOverwriting,
-                [this] (const FileChooser& c) { if (c.getResult() != File()) write (c.getResult().withFileExtension ("wav")); });
+            chooser = std::make_unique<FileChooser> (
+                "Kaydet", File(), "*.wav");
+
+            chooser->launchAsync (
+                FileBrowserComponent::saveMode |
+                FileBrowserComponent::warnAboutOverwriting,
+                [this] (const FileChooser& c)
+                {
+                    if (c.getResult() != File())
+                        write (c.getResult().withFileExtension ("wav"));
+                });
         };
+
         drag.addMouseListener (this, false);
-        setSize (760, 440);
     }
-    ~Editor() override { drag.removeMouseListener (this); }
+
+    ~Editor() override
+    {
+        drag.removeMouseListener (this);
+    }
+
+    void saveCurrentSettings()
+    {
+        for (int i = 0; i < 5; ++i)
+            settings[current][i] = (float) s[i].getValue();
+    }
+
+    void loadCurrentSettings()
+    {
+        for (int i = 0; i < 5; ++i)
+            s[i].setValue (settings[current][i], dontSendNotification);
+    }
+
+    void updateColours()
+    {
+        const Colour accent = fxColours[current];
+
+        for (int i = 0; i < 5; ++i)
+        {
+            s[i].setColour (Slider::thumbColourId, accent);
+            s[i].setColour (Slider::rotarySliderFillColourId, accent);
+            s[i].setColour (Slider::rotarySliderOutlineColourId,
+                            accent.withAlpha (0.25f));
+        }
+
+        applyFx.setColour (
+            TextButton::buttonColourId, accent.withAlpha (0.25f));
+    }
 
     bool write (const File& f)
     {
-        if (p.result.getNumSamples() == 0) return false;
+        if (p.result.getNumSamples() == 0)
+            return false;
+
         f.deleteFile();
+
         std::unique_ptr<FileOutputStream> os (f.createOutputStream());
-        if (os == nullptr) return false;
+
+        if (os == nullptr)
+            return false;
+
         WavAudioFormat wav;
-        std::unique_ptr<AudioFormatWriter> w (wav.createWriterFor (os.get(), p.sourceRate, 2, 24, {}, 0));
-        if (w == nullptr) return false;
+
+        std::unique_ptr<AudioFormatWriter> w (
+            wav.createWriterFor (os.get(), p.sourceRate, 2, 24, {}, 0));
+
+        if (w == nullptr)
+            return false;
+
         os.release();
-        return w->writeFromAudioSampleBuffer (p.result, 0, p.result.getNumSamples());
+
+        return w->writeFromAudioSampleBuffer (
+            p.result, 0, p.result.getNumSamples());
     }
+
     int sampleAt (int x) const
     {
-        return (int) ((double) jlimit (0, wave.getWidth(), x - wave.getX()) / wave.getWidth() * p.source.getNumSamples());
+        return (int) (
+            (double) jlimit (0, wave.getWidth(), x - wave.getX())
+            / wave.getWidth() * p.source.getNumSamples());
     }
+
     void mouseDown (const MouseEvent& e) override
     {
-        if (e.eventComponent == this && wave.contains (e.getPosition())) { selA = selB = sampleAt (e.x); repaint(); }
+        if (e.eventComponent == this && wave.contains (e.getPosition()))
+        {
+            selA = selB = sampleAt (e.x);
+            repaint();
+        }
     }
+
     void mouseDrag (const MouseEvent& e) override
     {
         if (e.eventComponent == &drag)
         {
-            if (isDragAndDropActive() || e.getDistanceFromDragStart() < 6) return;
-            auto f = File::getSpecialLocation (File::userMusicDirectory).getChildFile ("Kesit");
+            if (isDragAndDropActive() ||
+                e.getDistanceFromDragStart() < 6)
+                return;
+
+            auto f = File::getSpecialLocation (
+                File::userMusicDirectory).getChildFile ("Kesit");
+
             f.createDirectory();
             f = f.getNonexistentChildFile ("kesit", ".wav");
-            if (write (f)) DragAndDropContainer::performExternalDragDropOfFiles ({ f.getFullPathName() }, false, this);
+
+            if (write (f))
+                DragAndDropContainer::performExternalDragDropOfFiles (
+                    { f.getFullPathName() }, false, this);
         }
         else if (wave.contains (e.getMouseDownPosition()))
         {
-            const int x = sampleAt (e.x), start = sampleAt (e.getMouseDownX());
-            selA = jmin (x, start); selB = jmax (x, start); repaint();
+            const int x = sampleAt (e.x);
+            const int start = sampleAt (e.getMouseDownX());
+
+            selA = jmin (x, start);
+            selB = jmax (x, start);
+
+            repaint();
         }
     }
+
     void paint (Graphics& g) override
     {
-        g.fillAll (Colour (0xff101c1f));
-        g.setColour (Colours::white); g.setFont (26.0f);
-        g.drawText (T ("KESİT  ·  vokal efekt"), 20, 12, 320, 34, Justification::centredLeft);
-        g.setColour (Colour (0xff1b2e33)); g.fillRect (wave);
+        g.fillAll (Colour (0xff090a10));
+
+        g.setColour (Colour (0xff171923));
+        g.fillRoundedRectangle (10.0f, 8.0f, 740.0f, 42.0f, 10.0f);
+
+        g.setColour (fxColours[current]);
+        g.setFont (Font (26.0f, Font::bold));
+        g.drawText (T ("KESİT"), 22, 12, 150, 34,
+                    Justification::centredLeft);
+
+        g.setColour (Colours::grey);
+        g.setFont (13.0f);
+        g.drawText (T ("VOCAL EFFECT STUDIO"), 170, 18, 200, 24,
+                    Justification::centredLeft);
+
+        g.setColour (Colour (0xff11131d));
+        g.fillRoundedRectangle (wave.toFloat(), 10.0f);
+
+        g.setColour (fxColours[current].withAlpha (0.15f));
+        g.drawRoundedRectangle (wave.toFloat(), 10.0f, 1.5f);
+
         const int n = p.result.getNumSamples();
-        if (n == 0) { g.setColour (Colours::grey); g.drawText (T ("Yakala'ya bas veya WAV aç"), wave, Justification::centred); return; }
-        g.setColour (Colour (0xff5eead4));
+
+        if (n == 0)
+        {
+            g.setColour (Colours::grey);
+            g.drawText (T ("Yakala'ya bas veya WAV aç"),
+                        wave, Justification::centred);
+            return;
+        }
+
+        g.setColour (fxColours[current]);
+
         for (int x = 0; x < wave.getWidth(); ++x)
         {
-            const int a = (int) ((int64) x * n / wave.getWidth()), b = (int) ((int64) (x + 1) * n / wave.getWidth());
-            const float h = p.result.getMagnitude (0, a, jmax (1, b - a)) * wave.getHeight() * 0.5f;
-            g.drawVerticalLine (wave.getX() + x, wave.getCentreY() - h, wave.getCentreY() + h + 1);
+            const int a = (int) ((int64) x * n / wave.getWidth());
+            const int b = (int) ((int64) (x + 1) * n / wave.getWidth());
+
+            const float h = p.result.getMagnitude (
+                0, a, jmax (1, b - a)) * wave.getHeight() * 0.5f;
+
+            g.drawVerticalLine (
+                wave.getX() + x,
+                wave.getCentreY() - h,
+                wave.getCentreY() + h + 1);
         }
-        g.setColour (Colours::white.withAlpha (0.2f));
-        g.fillRect (wave.getX() + (float) selA / n * wave.getWidth(), (float) wave.getY(),
-                    (float) (selB - selA) / n * wave.getWidth(), (float) wave.getHeight());
+
+        if (selB > selA)
+        {
+            g.setColour (fxColours[current].withAlpha (0.22f));
+
+            g.fillRect (
+                wave.getX() + (float) selA / n * wave.getWidth(),
+                (float) wave.getY(),
+                (float) (selB - selA) / n * wave.getWidth(),
+                (float) wave.getHeight());
+        }
     }
+
     void resized() override
     {
-        rec.setBounds (500, 14, 110, 32); open.setBounds (630, 14, 110, 32);
-        for (int i = 0; i < 7; ++i) fx[i].setBounds (20 + i * 104, 252, 96, 46);
+        rec.setBounds (500, 14, 110, 32);
+        open.setBounds (630, 14, 110, 32);
+
+        for (int i = 0; i < 7; ++i)
+            fx[i].setBounds (20 + i * 104, 252, 96, 42);
+
         for (int i = 0; i < 5; ++i)
         {
-            lab[i].setBounds (20 + i * 146, 308, 136, 20);
-            s[i].setTextBoxStyle (Slider::TextBoxBelow, false, 70, 18);
-            s[i].setBounds (20 + i * 146, 328, 136, 44);
+            lab[i].setBounds (20 + i * 146, 302, 136, 22);
+            s[i].setBounds (20 + i * 146, 325, 136, 125);
         }
-        play.setBounds (20, 390, 130, 34); undo.setBounds (160, 390, 90, 34);
-        save.setBounds (430, 390, 130, 34); drag.setBounds (570, 390, 170, 34);
+
+        applyFx.setBounds (300, 458, 160, 38);
+        play.setBounds (20, 458, 120, 38);
+        undo.setBounds (150, 458, 100, 38);
+        save.setBounds (480, 458, 120, 38);
+        drag.setBounds (610, 458, 130, 38);
     }
 };
 
