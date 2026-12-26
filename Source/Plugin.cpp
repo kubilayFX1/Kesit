@@ -143,7 +143,7 @@ struct Proc : AudioProcessor
     void setStateInformation (const void*, int) override {}
 };
 
-struct Editor : AudioProcessorEditor
+struct Editor : AudioProcessorEditor, DragAndDropContainer
 {
     Proc& p;
     TextButton rec, open { T ("WAV aç") }, play { "Dinle / Dur" }, undo { "Geri al" }, save { "WAV kaydet" }, drag { T ("DAW'a sürükle") };
@@ -242,7 +242,7 @@ struct Editor : AudioProcessorEditor
     {
         if (e.eventComponent == &drag)
         {
-            if (DragAndDropContainer::isDragAndDropActive() || e.getDistanceFromDragStart() < 6) return;
+            if (isDragAndDropActive() || e.getDistanceFromDragStart() < 6) return;
             auto f = File::getSpecialLocation (File::userMusicDirectory).getChildFile ("Kesit");
             f.createDirectory();
             f = f.getNonexistentChildFile ("kesit", ".wav");
