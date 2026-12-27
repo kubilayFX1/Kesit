@@ -12,11 +12,11 @@ file(DOWNLOAD
   "https://raw.githubusercontent.com/google/fonts/main/ofl/oxanium/Oxanium%5Bwght%5D.ttf"
   "${KESIT_FONT_DIR}/Oxanium.ttf" STATUS OXANIUM_STATUS TLS_VERIFY ON)
 file(DOWNLOAD
-  "https://raw.githubusercontent.com/google/fonts/main/ofl/barlow/Barlow-Regular.ttf"
-  "${KESIT_FONT_DIR}/Barlow-Regular.ttf" STATUS BARLOW_REG_STATUS TLS_VERIFY ON)
+  "https://raw.githubusercontent.com/google/fonts/main/ofl/barlow/BarlowRegular.ttf"
+  "${KESIT_FONT_DIR}/BarlowRegular.ttf" STATUS BARLOW_REG_STATUS TLS_VERIFY ON)
 file(DOWNLOAD
-  "https://raw.githubusercontent.com/google/fonts/main/ofl/barlow/Barlow-SemiBold.ttf"
-  "${KESIT_FONT_DIR}/Barlow-SemiBold.ttf" STATUS BARLOW_BOLD_STATUS TLS_VERIFY ON)
+  "https://raw.githubusercontent.com/google/fonts/main/ofl/barlow/BarlowSemiBold.ttf"
+  "${KESIT_FONT_DIR}/BarlowSemiBold.ttf" STATUS BARLOW_BOLD_STATUS TLS_VERIFY ON)
 file(DOWNLOAD
   "https://raw.githubusercontent.com/google/fonts/main/ofl/barlow/OFL.txt"
   "${KESIT_FONT_DIR}/OFL.txt" STATUS FONT_LICENSE_STATUS TLS_VERIFY ON)
@@ -29,8 +29,8 @@ endforeach()
 juce_add_binary_data(KesitFonts
   SOURCES
     "${KESIT_FONT_DIR}/Oxanium.ttf"
-    "${KESIT_FONT_DIR}/Barlow-Regular.ttf"
-    "${KESIT_FONT_DIR}/Barlow-SemiBold.ttf"
+    "${KESIT_FONT_DIR}/BarlowRegular.ttf"
+    "${KESIT_FONT_DIR}/BarlowSemiBold.ttf"
   HEADER_NAME BinaryData.h
   NAMESPACE BinaryData)
 
