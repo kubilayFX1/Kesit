@@ -1168,42 +1168,59 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer, Timer
             g.setFont (bodyFont (10.0f, true));
             g.drawText ("PROFESSIONAL VOCAL PROCESSING", 300, 476, 500, 20, Justification::centred);
 
-            // Minimal cinematic progress rail: clean, wide, luminous, no bulky card.
-            const float barX = 300.0f, barY = 625.0f, barW = 500.0f;
+            // Premium segmented loading module with a moving energy highlight.
+            const float barX = 270.0f, barY = 616.0f, barW = 560.0f, barH = 18.0f;
             const float easedProgress = progress * progress * (3.0f - 2.0f * progress);
-            const float fillW = barW * easedProgress;
-            const float pulseX = barX + std::fmod (t * 210.0f, barW);
+            const float shimmer = std::fmod (t * 0.85f, 1.0f);
+            g.setColour (Colour (0xff05070c).withAlpha (0.96f));
+            g.fillRoundedRectangle (barX - 18.0f, 584.0f, barW + 36.0f, 112.0f, 15.0f);
+            g.setColour (Colour (0xff29303d));
+            g.drawRoundedRectangle (barX - 18.0f, 584.0f, barW + 36.0f, 112.0f, 15.0f, 1.0f);
 
-            g.setColour (Colour (0xffc8ced9));
+            g.setColour (Colour (0xfff2f4f8));
             g.setFont (bodyFont (11.0f, true));
-            g.drawText ("INITIALIZING", barX, 592, 300, 18, Justification::centredLeft);
-            g.setColour (Colour (0xffff536d));
-            g.setFont (headingFont (19.0f));
-            g.drawText (String (roundToInt (progress * 100.0f)) + "%", barX + barW - 72.0f, 585, 72, 28, Justification::centredRight);
+            g.drawText ("LOADING CORE SYSTEMS", barX, 596, 330, 16, Justification::centredLeft);
+            g.setColour (hot);
+            g.setFont (headingFont (18.0f));
+            g.drawText (String (roundToInt (progress * 100.0f)) + "%", barX + barW - 82.0f, 589, 82, 27, Justification::centredRight);
 
-            // Fine outer rail and a single continuous red-to-white energy fill.
-            g.setColour (Colour (0xff252b36));
-            g.fillRoundedRectangle (barX, barY, barW, 7.0f, 3.5f);
-            if (fillW > 0.5f)
+            g.setColour (Colour (0xff202633));
+            g.fillRoundedRectangle (barX, barY, barW, barH, 9.0f);
+            g.setColour (Colour (0xff3b1723));
+            g.drawRoundedRectangle (barX, barY, barW, barH, 9.0f, 1.0f);
+            const float fillW = barW * easedProgress;
+            if (fillW > 1.0f)
             {
-                ColourGradient rail (Colour (0xffd71943), barX, barY,
-                                     Colour (0xffff8c9e), barX + jmax (1.0f, fillW), barY + 7.0f, false);
-                rail.addColour (0.72, Colour (0xffff405f));
-                g.setGradientFill (rail);
-                g.fillRoundedRectangle (barX, barY, fillW, 7.0f, 3.5f);
+                ColourGradient fill (Colour (0xffff7185), barX, barY,
+                                     Colour (0xffd71943), barX + barW, barY + barH, false);
+                fill.addColour (0.52, Colour (0xffff294f));
+                g.setGradientFill (fill);
+                g.fillRoundedRectangle (barX, barY, fillW, barH, 9.0f);
+                g.setColour (Colour (0x99ffffff));
+                g.drawLine (barX + 5.0f, barY + 3.0f, barX + jmax (5.0f, fillW - 5.0f), barY + 3.0f, 1.0f);
 
-                // Moving pinpoint highlight at the leading edge.
-                g.setColour (Colour (0xffffdce2).withAlpha (0.9f));
-                g.fillEllipse (barX + fillW - 3.0f, barY - 1.5f, 6.0f, 10.0f);
-                g.setColour (Colour (0x44ff294f));
-                g.fillEllipse (pulseX - 12.0f, barY - 6.0f, 24.0f, 19.0f);
+                const float shineX = barX + shimmer * jmax (1.0f, fillW);
+                g.setGradientFill (ColourGradient (Colours::transparentWhite, shineX - 24.0f, barY,
+                                                    Colour (0x99ffffff), shineX, barY, false));
+                g.fillRoundedRectangle (jmax (barX, shineX - 24.0f), barY + 1.0f,
+                                        jmin (48.0f, fillW), barH - 2.0f, 7.0f);
             }
 
-            g.setColour (Colour (0xff737d90));
+            // Small ticks make progress legible at a glance without clutter.
+            for (int tick = 1; tick < 28; ++tick)
+            {
+                const float x = barX + barW * tick / 28.0f;
+                g.setColour (Colour (0x667b8495));
+                g.drawVerticalLine (roundToInt (x), barY + 4.0f, barY + barH - 4.0f);
+            }
+
+            g.setColour (Colour (0xffaab2c1));
+            g.setFont (bodyFont (9.5f, true));
+            g.drawText ("INITIALIZING AUDIO ENGINE", barX, 647, 280, 17, Justification::centredLeft);
+            g.setColour (Colour (0xff687083));
             g.setFont (bodyFont (9.0f));
-            g.drawText ("PREPARING VOCAL FX WORKSPACE", barX, 646, barW, 16, Justification::centredLeft);
-            g.setColour (Colour (0xff3c4658));
-            g.drawText ("KESIT  /  VST3", barX, 646, barW, 16, Justification::centredRight);
+            g.drawText ("VST3  /  OFFLINE FX  /  BUILD 01", barX, 672, barW, 14, Justification::centred);
+            return;
         }
         else
         {
@@ -1317,18 +1334,20 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer, Timer
             g.fillRect (0.0f, 0.0f, 1100.0f, 800.0f);
 
             const float bloom = std::sin (MathConstants<float>::pi * p);
-            const float radius = 90.0f + ease * 760.0f;
-            ColourGradient glow (Colour (0xfff4f7ff).withAlpha (0.58f * bloom),
+            const float radius = 45.0f + ease * 980.0f;
+            // A bright core expands outward, visibly lifting the interface out of darkness.
+            ColourGradient glow (Colour (0xffffffff).withAlpha (0.92f * bloom),
                                  550.0f, 395.0f,
-                                 Colour (0xffdbe8ff).withAlpha (0.0f),
+                                 Colour (0xffe8f0ff).withAlpha (0.0f),
                                  550.0f + radius, 395.0f, true);
-            glow.addColour (0.38, Colour (0xffe6edff).withAlpha (0.18f * bloom));
+            glow.addColour (0.22, Colour (0xfff5f8ff).withAlpha (0.48f * bloom));
+            glow.addColour (0.58, Colour (0xffdce8ff).withAlpha (0.16f * bloom));
             g.setGradientFill (glow);
-            g.fillEllipse (550.0f - radius, 395.0f - radius * 0.73f,
-                           radius * 2.0f, radius * 1.46f);
+            g.fillEllipse (550.0f - radius, 395.0f - radius * 0.78f,
+                           radius * 2.0f, radius * 1.56f);
 
-            // A soft, expanding white veil gives the reveal a clear dark-to-light direction.
-            g.setColour (Colour (0xfff4f7ff).withAlpha (0.12f * bloom));
+            // The expanding light washes across the whole workstation as the dark veil clears.
+            g.setColour (Colour (0xfff4f7ff).withAlpha (0.24f * bloom));
             g.fillRect (0.0f, 0.0f, 1100.0f, 800.0f);
         }
 
