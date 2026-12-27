@@ -425,12 +425,6 @@ struct KesitProcessor : AudioProcessor
         }
     }
 
-    bool isBusesLayoutSupported (const BusesLayout& layout) const override
-    {
-        return layout.getMainInputChannelSet() == AudioChannelSet::stereo()
-            && layout.getMainOutputChannelSet() == AudioChannelSet::stereo();
-    }
-
     EditState snapshot() const { return edit; }
 
     void rememberUndo()
@@ -763,6 +757,10 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer
             labels[k].setFont (look.uiFont (11.0f, true));
             addAndMakeVisible (knobs[k]);
             addAndMakeVisible (labels[k]);
+            knobs[k].onDragStart = [this]
+            {
+                processor.rememberUndo();
+            };
             knobs[k].onValueChange = [this, k]
             {
                 processor.edit.values[(size_t) processor.edit.activeEffect][(size_t) k] = (float) knobs[k].getValue();
@@ -1085,7 +1083,7 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer
             g.setColour (Colour (0xff8b9ab0));
             g.setFont (Font ("Bahnschrift", 15.0f, Font::bold));
             g.drawText ("DROP IN A VOCAL / OPEN AUDIO / RECORD FROM YOUR DAW",
-                        wave.reduced (20.0f), Justification::centred);
+                        wave.reduced (20.0f).toNearestInt(), Justification::centred);
         }
         else
         {
