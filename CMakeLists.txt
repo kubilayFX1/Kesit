@@ -12,10 +12,10 @@ file(DOWNLOAD
   "https://raw.githubusercontent.com/google/fonts/main/ofl/oxanium/Oxanium%5Bwght%5D.ttf"
   "${KESIT_FONT_DIR}/Oxanium.ttf" STATUS OXANIUM_STATUS TLS_VERIFY ON)
 file(DOWNLOAD
-  "https://raw.githubusercontent.com/google/fonts/main/ofl/barlow/BarlowRegular.ttf"
+  "https://raw.githubusercontent.com/google/fonts/main/ofl/barlow/Barlow-Regular.ttf"
   "${KESIT_FONT_DIR}/BarlowRegular.ttf" STATUS BARLOW_REG_STATUS TLS_VERIFY ON)
 file(DOWNLOAD
-  "https://raw.githubusercontent.com/google/fonts/main/ofl/barlow/BarlowSemiBold.ttf"
+  "https://raw.githubusercontent.com/google/fonts/main/ofl/barlow/Barlow-SemiBold.ttf"
   "${KESIT_FONT_DIR}/BarlowSemiBold.ttf" STATUS BARLOW_BOLD_STATUS TLS_VERIFY ON)
 file(DOWNLOAD
   "https://raw.githubusercontent.com/google/fonts/main/ofl/barlow/OFL.txt"
