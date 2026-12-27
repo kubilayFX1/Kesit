@@ -121,20 +121,28 @@ static void processRegion (AudioBuffer<float>& buffer, const Region& r, double s
                     break;
                 }
 
-                case 3: // TAPE: audible speed drift, softened top end and tape saturation.
+                case 3: // TAPE: subtle, controllable wow/flutter with level-matched tape colour.
                 {
-                    // Modulated playback position creates wow/flutter without running
-                    // into the end of the buffer and freezing on its final sample.
-                    const double wow = std::sin (wowPhase) * (0.0015 + amount * 0.0045);
-                    const double flutter = std::sin (wowPhase * 8.7) * (0.00015 + amount * 0.00065);
-                    const double modulation = (wow + flutter) * sampleRate;
+                    // Modulation is expressed in seconds, then converted to samples.
+                    // Amount zero is effectively dry; increasing Amount deepens the drift.
+                    const double wowDepth = 0.00012 + amount * 0.0010;
+                    const double flutterDepth = 0.000015 + amount * 0.00010;
+                    const double wow = std::sin (wowPhase) * wowDepth;
+                    const double flutter = std::sin (wowPhase * 8.7) * flutterDepth;
                     const double readPosition = jlimit (0.0, (double) length - 1.001,
-                                                        (double) i + modulation);
-                    y = readLinear (input, length, readPosition);
-                    tapeLow = tapeLpCoefficient * tapeLow + (1.0f - tapeLpCoefficient) * y;
-                    const float saturated = std::tanh (tapeLow * (1.2f + amount * 3.0f + drive * 8.0f));
-                    y = tapeLow * (1.0f - amount * 0.20f) + saturated * (0.75f + amount * 0.25f);
-                    wowPhase += MathConstants<double>::twoPi * (0.25 + amount * 1.2) / sampleRate;
+                                                        (double) i + (wow + flutter) * sampleRate);
+                    const float modulated = readLinear (input, length, readPosition);
+                    tapeLow = tapeLpCoefficient * tapeLow + (1.0f - tapeLpCoefficient) * modulated;
+
+                    // Saturation is blended with the original instead of being added
+                    // on top of it, preventing the tape stage from creating a huge gain jump.
+                    const float saturationDrive = 1.0f + amount * 1.5f + drive * 2.0f;
+                    const float saturated = std::tanh (tapeLow * saturationDrive);
+                    const float tapeTone = tapeLow * (1.0f - amount * 0.22f) + saturated * (amount * 0.22f);
+                    const float wetMix = amount * (0.12f + drive * 0.08f);
+                    y = original * (1.0f - wetMix) + tapeTone * wetMix;
+
+                    wowPhase += MathConstants<double>::twoPi * (0.25 + amount * 0.65) / sampleRate;
                     break;
                 }
 
@@ -215,19 +223,19 @@ static void processRegion (AudioBuffer<float>& buffer, const Region& r, double s
             }
         }
 
-        // Safety ceiling applies only to this processed selection. Samples outside
-        // the region remain bit-identical to the input and are never limited.
-        constexpr float ceiling = 0.98f;
-        constexpr float kneeStart = 0.88f;
-        for (auto& sample : wet)
+        // Measure the true peak and apply transparent region-wide gain reduction
+        // only when needed. This preserves the waveform shape and avoids flattening
+        // every loud transient with a per-sample waveshaper.
+        float regionPeak = 0.0f;
+        for (const auto sample : wet)
+            regionPeak = jmax (regionPeak, std::abs (sample));
+
+        constexpr float peakCeiling = 0.95f;
+        if (regionPeak > peakCeiling)
         {
-            const float magnitude = std::abs (sample);
-            if (magnitude > kneeStart)
-            {
-                const float limited = kneeStart + (ceiling - kneeStart)
-                    * std::tanh ((magnitude - kneeStart) / (ceiling - kneeStart));
-                sample = std::copysign (limited, sample);
-            }
+            const float safetyGain = peakCeiling / regionPeak;
+            for (auto& sample : wet)
+                sample *= safetyGain;
         }
 
         std::copy (wet.begin(), wet.end(), destination + r.start);
@@ -583,6 +591,14 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer
         g.setColour (look.accent); g.fillEllipse (350, 47, 7, 7);
         g.setColour (muted); g.setFont (Font (10.0f));
         g.drawText (processor.source.getNumSamples() > 0 ? "AUDIO LOADED" : "NO AUDIO LOADED", 364, 42, 130, 18, Justification::centredLeft);
+        float outputPeak = 0.0f;
+        const int renderedSamples = processor.rendered.getNumSamples();
+        for (int ch = 0; ch < processor.rendered.getNumChannels(); ++ch)
+            if (renderedSamples > 0)
+                outputPeak = jmax (outputPeak, processor.rendered.getMagnitude (ch, 0, renderedSamples));
+        const float peakDb = Decibels::gainToDecibels (outputPeak, -100.0f);
+        g.setColour (outputPeak >= 0.94f ? Colour (0xffffb454) : Colour (0xff9eabc0));
+        g.drawText ("OUTPUT PEAK  " + String (peakDb, 1) + " dBFS", 520, 42, 150, 18, Justification::centredLeft);
         // Waveform panel (paint in the design coordinate system; mouse hit-area is scaled in resized()).
         const Rectangle<int> waveDraw (24, 112, 932, 230);
         g.setColour (panel); g.fillRoundedRectangle (waveDraw.toFloat(), 14.0f);
