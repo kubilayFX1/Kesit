@@ -444,24 +444,33 @@ struct KesitProcessor : AudioProcessor
             }
         }
 
-        // One-shot cinematic sub-bass logo sting, mixed into the plugin output.
+        // Play the logo sting only over digital silence, never over a user's audio.
         int remaining = startupSoundSamplesRemaining.load();
         if (remaining > 0 && startupSoundTotalSamples > 0)
         {
-            for (int i = 0; i < count && remaining > 0; ++i, --remaining)
+            float inputPeak = 0.0f;
+            for (int ch = 0; ch < audio.getNumChannels(); ++ch)
+                inputPeak = jmax (inputPeak, audio.getMagnitude (ch, 0, count));
+
+            if (inputPeak > 0.0005f)
+                startupSoundSamplesRemaining.store (0);
+            else
             {
-                const double progress = 1.0 - (double) remaining / (double) startupSoundTotalSamples;
-                const double frequency = 66.0 - 24.0 * progress;
-                startupSoundPhase += MathConstants<double>::twoPi * frequency / jmax (1.0, hostRate);
-                if (startupSoundPhase >= MathConstants<double>::twoPi)
-                    startupSoundPhase -= MathConstants<double>::twoPi;
-                const float envelope = (float) std::pow (jmax (0.0, 1.0 - progress), 2.25);
-                const float bass = (float) (std::sin (startupSoundPhase) + 0.18 * std::sin (2.0 * startupSoundPhase))
-                                   * 0.14f * envelope;
-                for (int ch = 0; ch < audio.getNumChannels(); ++ch)
-                    audio.addSample (ch, i, bass);
+                for (int i = 0; i < count && remaining > 0; ++i, --remaining)
+                {
+                    const double progress = 1.0 - (double) remaining / (double) startupSoundTotalSamples;
+                    const double frequency = 66.0 - 24.0 * progress;
+                    startupSoundPhase += MathConstants<double>::twoPi * frequency / jmax (1.0, hostRate);
+                    if (startupSoundPhase >= MathConstants<double>::twoPi)
+                        startupSoundPhase -= MathConstants<double>::twoPi;
+                    const float envelope = (float) std::pow (jmax (0.0, 1.0 - progress), 2.25);
+                    const float bass = (float) (std::sin (startupSoundPhase) + 0.18 * std::sin (2.0 * startupSoundPhase))
+                                       * 0.14f * envelope;
+                    for (int ch = 0; ch < audio.getNumChannels(); ++ch)
+                        audio.addSample (ch, i, bass);
+                }
+                startupSoundSamplesRemaining.store (remaining);
             }
-            startupSoundSamplesRemaining.store (remaining);
         }
     }
 
