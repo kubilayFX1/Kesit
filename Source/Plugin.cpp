@@ -393,7 +393,8 @@ struct KesitProcessor : AudioProcessor
 
     void triggerStartupSound()
     {
-        startupSoundTotalSamples = jmax (1, (int) std::round (hostRate * 1.15));
+        // Keep the complete sonic logo alive for the entire 4.4-second splash.
+        startupSoundTotalSamples = jmax (1, (int) std::round (hostRate * 4.40));
         startupSoundSamplesRemaining.store (startupSoundTotalSamples);
     }
 
@@ -444,8 +445,8 @@ struct KesitProcessor : AudioProcessor
             }
         }
 
-        // Cinematic startup sting: intentionally mixed at a restrained level,
-        // so it remains audible when the plugin is inserted on an active vocal track.
+        // Full-length cinematic logo sound: sub-bass bed, rising synth sweep,
+        // two restrained impacts and a shaped tail. Duration matches the splash exactly.
         int remaining = startupSoundSamplesRemaining.load();
         if (remaining > 0 && startupSoundTotalSamples > 0)
         {
@@ -453,30 +454,30 @@ struct KesitProcessor : AudioProcessor
             {
                 const double progress = 1.0 - (double) remaining / (double) startupSoundTotalSamples;
                 const double sr = jmax (1.0, hostRate);
-                const double subFrequency = 76.0 - 34.0 * progress;
+                const double subFrequency = 82.0 - 42.0 * progress + 5.0 * std::sin (progress * MathConstants<double>::pi);
                 startupSoundPhase += MathConstants<double>::twoPi * subFrequency / sr;
                 if (startupSoundPhase >= MathConstants<double>::twoPi)
                     startupSoundPhase -= MathConstants<double>::twoPi;
 
-                const float attack = (float) jmin (1.0, progress / 0.025);
-                const float tail = (float) std::pow (jmax (0.0, 1.0 - progress), 1.65);
+                const float attack = (float) jmin (1.0, progress / 0.035);
+                const float tail = (float) std::pow (jmax (0.0, 1.0 - progress), 1.35);
                 const float bass = (float) (std::sin (startupSoundPhase)
-                                  + 0.22 * std::sin (2.0 * startupSoundPhase))
-                                  * 0.105f * attack * tail;
+                                  + 0.24 * std::sin (2.0 * startupSoundPhase))
+                                  * 0.115f * attack * tail;
 
-                // A rising, filtered-sounding synth sweep adds motion without a harsh click.
-                const double sweepFrequency = 360.0 + 1750.0 * progress;
+                // A long rising tonal layer carries the logo reveal instead of disappearing early.
+                const double sweepCycles = 1.0 * progress + 3.2 * progress * progress;
                 const float sweepEnvelope = (float) std::sin (MathConstants<double>::pi * progress)
-                                          * (1.0f - (float) progress * 0.35f);
-                const float sweep = (float) std::sin (MathConstants<double>::twoPi
-                                      * (360.0 * progress + 875.0 * progress * progress)
-                                      * 1.15) * 0.018f * sweepEnvelope;
+                                          * (0.65f + 0.35f * (1.0f - (float) progress));
+                const float sweep = (float) std::sin (MathConstants<double>::twoPi * sweepCycles)
+                                  * 0.032f * sweepEnvelope;
 
-                // Short low impact at the beginning gives the logo reveal a defined hit.
-                const float impact = (float) std::sin (startupSoundPhase * 2.7)
-                                   * 0.035f * (float) std::exp (-progress * 34.0);
+                const float openingImpact = (float) std::sin (startupSoundPhase * 2.7)
+                                          * 0.052f * (float) std::exp (-progress * 8.0);
+                const float revealImpact = (float) std::sin (startupSoundPhase * 1.8)
+                                         * 0.030f * (float) std::exp (-std::pow ((progress - 0.72) * 15.0, 2.0));
+                const float sting = bass + sweep + openingImpact + revealImpact;
 
-                const float sting = bass + sweep + impact;
                 for (int ch = 0; ch < audio.getNumChannels(); ++ch)
                     audio.addSample (ch, i, sting);
             }
@@ -778,7 +779,7 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer, Timer
     bool draggingSelection = false;
     float rgbPhase = 0.0f;
     int splashFrames = 132;
-    int transitionFrames = 0;
+    int transitionFrames = 36;
     Image transitionSnapshot;
 
     void setMainInterfaceVisible (bool shouldShow)
@@ -910,7 +911,7 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer, Timer
             if (splashFrames == 0)
             {
                 setMainInterfaceVisible (true);
-                transitionFrames = 27;
+                transitionFrames = 36;
 
                 // Capture the clean workstation once, then animate that image into focus.
                 // Temporarily disable the transition while taking the snapshot.
@@ -1216,17 +1217,58 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer, Timer
             g.setFont (bodyFont (10.0f, true));
             g.drawText ("PROFESSIONAL VOCAL PROCESSING", 300, 476, 500, 20, Justification::centred);
 
-            g.setColour (Colour (0xff242633));
-            g.fillRoundedRectangle (350.0f, 610.0f, 400.0f, 4.0f, 2.0f);
-            g.setColour (blood);
-            g.fillRoundedRectangle (350.0f, 610.0f, 400.0f * progress, 4.0f, 2.0f);
-            g.setColour (Colour (0xffd5d9e4));
-            g.setFont (bodyFont (10.0f, true));
-            g.drawText ("INITIALIZING AUDIO ENGINE", 350, 628, 300, 18, Justification::centredLeft);
-            g.drawText (String (roundToInt (progress * 100.0f)) + "%", 650, 628, 100, 18, Justification::centredRight);
+            // Premium segmented loading module with a moving energy highlight.
+            const float barX = 270.0f, barY = 616.0f, barW = 560.0f, barH = 18.0f;
+            const float easedProgress = progress * progress * (3.0f - 2.0f * progress);
+            const float shimmer = std::fmod (t * 0.85f, 1.0f);
+            g.setColour (Colour (0xff05070c).withAlpha (0.96f));
+            g.fillRoundedRectangle (barX - 18.0f, 584.0f, barW + 36.0f, 112.0f, 15.0f);
+            g.setColour (Colour (0xff29303d));
+            g.drawRoundedRectangle (barX - 18.0f, 584.0f, barW + 36.0f, 112.0f, 15.0f, 1.0f);
+
+            g.setColour (Colour (0xfff2f4f8));
+            g.setFont (bodyFont (11.0f, true));
+            g.drawText ("LOADING CORE SYSTEMS", barX, 596, 330, 16, Justification::centredLeft);
+            g.setColour (hot);
+            g.setFont (headingFont (18.0f));
+            g.drawText (String (roundToInt (progress * 100.0f)) + "%", barX + barW - 82.0f, 589, 82, 27, Justification::centredRight);
+
+            g.setColour (Colour (0xff202633));
+            g.fillRoundedRectangle (barX, barY, barW, barH, 9.0f);
+            g.setColour (Colour (0xff3b1723));
+            g.drawRoundedRectangle (barX, barY, barW, barH, 9.0f, 1.0f);
+            const float fillW = barW * easedProgress;
+            if (fillW > 1.0f)
+            {
+                ColourGradient fill (Colour (0xffff7185), barX, barY,
+                                     Colour (0xffd71943), barX + barW, barY + barH, false);
+                fill.addColour (0.52, Colour (0xffff294f));
+                g.setGradientFill (fill);
+                g.fillRoundedRectangle (barX, barY, fillW, barH, 9.0f);
+                g.setColour (Colour (0x99ffffff));
+                g.drawLine (barX + 5.0f, barY + 3.0f, barX + jmax (5.0f, fillW - 5.0f), barY + 3.0f, 1.0f);
+
+                const float shineX = barX + shimmer * jmax (1.0f, fillW);
+                g.setGradientFill (ColourGradient (Colours::transparentWhite, shineX - 24.0f, barY,
+                                                    Colour (0x99ffffff), shineX, barY, false));
+                g.fillRoundedRectangle (jmax (barX, shineX - 24.0f), barY + 1.0f,
+                                        jmin (48.0f, fillW), barH - 2.0f, 7.0f);
+            }
+
+            // Small ticks make progress legible at a glance without clutter.
+            for (int tick = 1; tick < 28; ++tick)
+            {
+                const float x = barX + barW * tick / 28.0f;
+                g.setColour (Colour (0x667b8495));
+                g.drawVerticalLine (roundToInt (x), barY + 4.0f, barY + barH - 4.0f);
+            }
+
+            g.setColour (Colour (0xffaab2c1));
+            g.setFont (bodyFont (9.5f, true));
+            g.drawText ("INITIALIZING AUDIO ENGINE", barX, 647, 280, 17, Justification::centredLeft);
             g.setColour (Colour (0xff687083));
             g.setFont (bodyFont (9.0f));
-            g.drawText ("VST3  /  OFFLINE FX  /  BUILD 01", 350, 666, 400, 16, Justification::centred);
+            g.drawText ("VST3  /  OFFLINE FX  /  BUILD 01", barX, 672, barW, 14, Justification::centred);
             return;
         }
 
@@ -1380,42 +1422,41 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer, Timer
         g.drawText ("SELECT  →  SHAPE  →  APPLY  →  PREVIEW", 26, 770, 420, 14, Justification::centredLeft);
         g.setColour (look.accent.withAlpha (0.8f));
         g.fillEllipse (1045, 773, 6, 6);
-        // Zoom-blur hand-off: layered enlarged snapshots collapse into a sharp interface.
+        // Redline shutter hand-off: a fast scan reveal with brief horizontal signal slices.
+        // No zoom blur or ghosted copies.
         if (transitionFrames > 0 && ! transitionSnapshot.isNull())
         {
-            const float p = jlimit (0.0f, 1.0f, 1.0f - (float) transitionFrames / 27.0f);
+            const float p = jlimit (0.0f, 1.0f, 1.0f - (float) transitionFrames / 36.0f);
             const float ease = p * p * (3.0f - 2.0f * p);
-            const float zoom = 1.19f - 0.19f * ease;
-            const float cx = 550.0f, cy = 400.0f;
+            const float revealX = ease * 1100.0f;
 
-            // Offset ghost passes imitate radial motion blur during the zoom.
-            for (int layer = 0; layer < 4; ++layer)
+            g.setColour (Colour (0xff05070c).withAlpha (1.0f - ease));
+            g.fillRect (0.0f, 0.0f, 1100.0f - revealX, 800.0f);
+
+            // A sharp red scanner line leads the reveal.
+            if (p < 0.96f)
             {
-                const float layerZoom = zoom + (3 - layer) * 0.018f;
-                const float width = 1100.0f * layerZoom;
-                const float height = 800.0f * layerZoom;
-                const float drift = (1.0f - ease) * (3 - layer) * 5.0f;
-                const float alpha = (1.0f - ease) * (0.045f + layer * 0.012f);
-                g.setOpacity (alpha);
-                g.drawImage (transitionSnapshot,
-                    Rectangle<float> (cx - width * 0.5f + drift, cy - height * 0.5f,
-                                       width, height),
-                    RectanglePlacement::stretchToFit);
+                const float lineX = revealX;
+                g.setColour (Colour (0x22ff244d));
+                g.fillRect (lineX - 28.0f, 0.0f, 56.0f, 800.0f);
+                g.setColour (Colour (0x66ff244d));
+                g.fillRect (lineX - 5.0f, 0.0f, 10.0f, 800.0f);
+                g.setColour (Colour (0xffff536d));
+                g.fillRect (lineX - 1.0f, 0.0f, 2.0f, 800.0f);
             }
 
-            const float finalAlpha = 0.22f + 0.78f * ease;
-            const float finalScale = 1.055f - 0.055f * ease;
-            const float finalWidth = 1100.0f * finalScale;
-            const float finalHeight = 800.0f * finalScale;
-            g.setOpacity (finalAlpha);
-            g.drawImage (transitionSnapshot,
-                Rectangle<float> (cx - finalWidth * 0.5f, cy - finalHeight * 0.5f,
-                                   finalWidth, finalHeight),
-                RectanglePlacement::stretchToFit);
-            g.setOpacity (1.0f);
+            // Short offset signal slices create a deliberate digital hand-off.
+            for (int slice = 0; slice < 5; ++slice)
+            {
+                const float phase = p * 18.0f + slice * 1.73f;
+                const float y = std::fmod (phase * 83.0f, 760.0f);
+                const float h = 3.0f + (slice % 2) * 3.0f;
+                const float offset = (1.0f - ease) * (slice % 2 == 0 ? 18.0f : -14.0f);
+                g.setColour (Colour (0x88ff294f).withAlpha ((1.0f - ease) * 0.48f));
+                g.fillRect (offset, y, 1100.0f, h);
+            }
 
-            // A restrained red flash ties the transition back to the splash palette.
-            g.setColour (Colour (0xffff294d).withAlpha ((1.0f - ease) * 0.10f));
+            g.setColour (Colour (0xffff294d).withAlpha ((1.0f - ease) * 0.055f));
             g.fillRect (0, 0, 1100, 800);
         }
 
