@@ -67,11 +67,9 @@ static void processRegion (AudioBuffer<float>& buffer, const Region& r, double s
     const float bright = jlimit (0.0f, 1.0f, r.bright);
     const double bpm = jlimit (40.0, 240.0, (double) r.bpm);
     const int beat = jmax (64, (int) std::round (sampleRate * 60.0 / bpm));
-    const int division = amount > 0.85f ? 16 : amount > 0.65f ? 8 : amount > 0.4f ? 4 : 2;
-    const int slice = jmax (64, beat / division);
-    const int echoGap = jmax (64, beat / 2);
-    const int fadeLength = jmax (32, (int) (sampleRate * 0.008));
-    const int echoLength = jlimit (64, length, (int) (sampleRate * 0.18));
+    const int fadeLength = jmax (24, (int) (sampleRate * 0.004));
+    const int echoLength = jmax (64, jmin (length / 5, (int) (sampleRate * 0.14)));
+    const int echoGap = jmax (64, beat / 4);
 
     for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
     {
@@ -79,86 +77,109 @@ static void processRegion (AudioBuffer<float>& buffer, const Region& r, double s
         std::vector<float> dry (destination + r.start, destination + r.end);
         std::vector<float> wet (dry);
         const float* input = dry.data();
-        float hpState = 0.0f, lpState = 0.0f, lowState = 0.0f;
-        double tapePosition = 0.0, wowPhase = 0.0;
-        const float hpCoefficient = (float) std::exp (-MathConstants<double>::twoPi * 320.0 / sampleRate);
-        const float lpCoefficient = (float) std::exp (-MathConstants<double>::twoPi * 3400.0 / sampleRate);
+
+        float hpState = 0.0f, lpState = 0.0f, tapeLow = 0.0f, brightLow = 0.0f;
+        const float hpCoefficient = (float) std::exp (-MathConstants<double>::twoPi * 280.0 / sampleRate);
+        const float lpCoefficient = (float) std::exp (-MathConstants<double>::twoPi * 3000.0 / sampleRate);
+        const float tapeLpCoefficient = (float) std::exp (-MathConstants<double>::twoPi * 8500.0 / sampleRate);
+        double wowPhase = 0.0;
+        double tapePosition = 0.0;
+
+        const int divisions = amount < 0.25f ? 2 : amount < 0.50f ? 4 : amount < 0.75f ? 8 : 16;
+        const int stutterSlice = jmax (48, beat / divisions);
 
         for (int i = 0; i < length; ++i)
         {
             const float original = input[i];
             float y = original;
+
             switch (r.effect)
             {
-                case 0: // Reverse
+                case 0: // REVERSE
                     y = original + amount * (input[length - 1 - i] - original);
                     break;
-                case 1: // Throw: phrase stays dry; echoes are added after the region.
+
+                case 1: // THROW: echo is deliberately confined to the selected region.
                     y = original;
                     break;
-                case 2: // Tempo-synced stutter
+
+                case 2: // STUTTER: repeat a short, tempo-locked slice across each beat.
                 {
                     const int beatStart = (i / beat) * beat;
                     const int inBeat = i - beatStart;
-                    const int inSlice = inBeat % slice;
+                    const int inSlice = inBeat % stutterSlice;
                     const int sourceIndex = jmin (length - 1, beatStart + inSlice);
-                    const int edge = jmin (48, jmax (8, slice / 8));
-                    const float edgeIn = jmin (1.0f, (float) inSlice / (float) edge);
-                    const float edgeOut = jmin (1.0f, (float) (slice - 1 - inSlice) / (float) edge);
-                    const float fade = jmin (edgeIn, edgeOut);
-                    y = original + amount * fade * (input[sourceIndex] - original);
+                    const int edge = jmin (48, jmax (8, stutterSlice / 5));
+                    const float fadeIn = jmin (1.0f, (float) inSlice / (float) edge);
+                    const float fadeOut = jmin (1.0f, (float) (stutterSlice - 1 - inSlice) / (float) edge);
+                    const float seam = jmin (fadeIn, fadeOut);
+                    y = original + amount * seam * (input[sourceIndex] - original);
                     break;
                 }
-                case 3: // Tape: restrained wow, flutter and saturation
+
+                case 3: // TAPE: audible speed drift, softened top end and tape saturation.
                 {
-                    const double wow = std::sin (wowPhase) * (0.001 + amount * 0.0045);
-                    const double flutter = std::sin (wowPhase * 7.13) * (0.00015 + amount * 0.0008);
-                    const double speed = jlimit (0.94, 1.02, 1.0 - amount * 0.018 + wow + flutter);
-                    tapePosition += speed;
-                    y = readLinear (input, length, jlimit (0.0, (double) length - 1.001, tapePosition));
-                    const float sat = std::tanh (y * (1.0f + amount * 4.0f));
-                    y += amount * 0.22f * (sat - y);
-                    wowPhase += MathConstants<double>::twoPi * (0.35 + amount * 1.7) / sampleRate;
+                    const double wow = std::sin (wowPhase) * (0.002 + amount * 0.010);
+                    const double flutter = std::sin (wowPhase * 8.7) * (0.0004 + amount * 0.0018);
+                    const double speed = jlimit (0.965, 1.035, 1.0 + wow + flutter);
+                    tapePosition = jmin ((double) length - 2.001, tapePosition + speed);
+                    const int readIndex = jlimit (0, length - 2, (int) tapePosition);
+                    const float fraction = (float) (tapePosition - readIndex);
+                    y = input[readIndex] + (input[readIndex + 1] - input[readIndex]) * fraction;
+                    tapeLow = tapeLpCoefficient * tapeLow + (1.0f - tapeLpCoefficient) * y;
+                    const float saturated = std::tanh (tapeLow * (1.4f + amount * 5.5f));
+                    y = tapeLow * (1.0f - amount * 0.20f) + saturated * (0.75f + amount * 0.25f);
+                    wowPhase += MathConstants<double>::twoPi * (0.25 + amount * 1.2) / sampleRate;
                     break;
                 }
-                case 4: // Demon
+
+                case 4: // DEMON: pitch movement plus aggressive harmonic texture.
                 {
                     const double semitones = jlimit (-24.0, 12.0, (double) r.pitch);
                     const double ratio = std::pow (2.0, semitones / 12.0);
-                    const float pitched = pitchRead (input, length, i, ratio, sampleRate * 0.075);
-                    const float grit = std::tanh (pitched * (1.0f + amount * 14.0f));
-                    y = pitched + amount * 0.28f * (grit - pitched);
+                    const float pitched = pitchRead (input, length, i, ratio, sampleRate * 0.085);
+                    const float crushed = std::tanh (pitched * (2.0f + amount * 18.0f));
+                    const float sub = pitchRead (input, length, i, 0.5, sampleRate * 0.11);
+                    y = pitched * (1.0f - amount * 0.28f) + crushed * (amount * 0.48f)
+                      + sub * (amount * 0.20f);
                     break;
                 }
-                case 5: // Doubler: short offset with opposite stereo timing
+
+                case 5: // DOUBLER: dry centre with offset, pitch-spread stereo voices.
                 {
-                    const int delay = (int) (sampleRate * (channel == 0 ? 0.018 : 0.026));
+                    const int delay = (int) (sampleRate * (channel == 0 ? 0.021 : 0.031));
                     const int readIndex = jmax (0, i - delay);
-                    const double ratio = channel == 0 ? 1.003 : 0.997;
-                    const float doubled = pitchRead (input, length, readIndex, ratio, sampleRate * 0.05);
-                    y = original * 0.78f + doubled * 0.42f;
+                    const double ratio = channel == 0 ? 1.006 : 0.994;
+                    const float doubled = pitchRead (input, length, readIndex, ratio, sampleRate * 0.065);
+                    y = original * 0.72f + doubled * 0.58f;
                     break;
                 }
-                case 6: // Phone: band-limited voice, no artificial level jump
+
+                case 6: // PHONE: narrow band-pass, hard vocal compression and telephone colour.
                 {
                     hpState = hpCoefficient * hpState + (1.0f - hpCoefficient) * original;
                     const float highPassed = original - hpState;
                     lpState = lpCoefficient * lpState + (1.0f - lpCoefficient) * highPassed;
-                    const float telephone = std::tanh (lpState * (1.0f + amount * 2.5f));
+                    const float compressed = std::tanh (lpState * (3.0f + amount * 5.0f));
+                    const float telephone = compressed * (1.15f + amount * 0.35f);
                     y = original + amount * (telephone - original);
                     break;
                 }
+
                 default: break;
             }
 
-            // Drive changes harmonic content without normalising quiet signals upward.
-            if (drive > 0.0001f)
+            if (drive > 0.0001f && r.effect != 3 && r.effect != 4 && r.effect != 6)
             {
-                const float saturated = std::tanh (y * (1.0f + drive * 7.0f));
-                y += drive * 0.65f * (saturated - y);
+                const float saturated = std::tanh (y * (1.0f + drive * 8.0f));
+                y += drive * 0.75f * (saturated - y);
             }
-            lowState += 0.22f * (y - lowState);
-            y += (y - lowState) * bright * 1.15f;
+
+            if (bright > 0.0001f && r.effect != 6)
+            {
+                brightLow += 0.18f * (y - brightLow);
+                y += (y - brightLow) * bright * 1.35f;
+            }
 
             const float fadeIn = jmin (1.0f, (float) i / (float) fadeLength);
             const float fadeOut = jmin (1.0f, (float) (length - 1 - i) / (float) fadeLength);
@@ -166,25 +187,27 @@ static void processRegion (AudioBuffer<float>& buffer, const Region& r, double s
             wet[(size_t) i] = original + edgeFade * (y - original);
         }
 
-        std::copy (wet.begin(), wet.end(), destination + r.start);
-
-        if (r.effect == 1)
+        // THROW repeats only inside the selected region. Nothing outside the selection is touched.
+        if (r.effect == 1 && amount > 0.001f && length > echoLength * 2)
         {
-            float echoGain = 0.72f * amount;
-            const int sourceStart = length - echoLength;
-            for (int repeat = 1; repeat <= 6; ++repeat)
+            const int firstEcho = length * 2 / 3;
+            const int sourceStart = jmax (0, firstEcho - echoLength);
+            float echoGain = 0.78f * amount;
+            for (int repeat = 0; repeat < 5; ++repeat)
             {
-                const int echoStart = r.end + repeat * echoGap;
-                if (echoStart >= total) break;
-                const int available = jmin (echoLength, total - echoStart);
+                const int echoStart = firstEcho + repeat * echoGap;
+                if (echoStart >= length) break;
+                const int available = jmin (echoLength, length - echoStart);
                 for (int i = 0; i < available; ++i)
                 {
                     const float fade = 1.0f - (float) i / (float) jmax (1, available);
-                    destination[echoStart + i] += dry[(size_t) (sourceStart + i)] * echoGain * fade;
+                    wet[(size_t) (echoStart + i)] += dry[(size_t) (sourceStart + i)] * echoGain * fade;
                 }
-                echoGain *= 0.56f;
+                echoGain *= 0.55f;
             }
         }
+
+        std::copy (wet.begin(), wet.end(), destination + r.start);
     }
 }
 
@@ -327,7 +350,7 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer
     KesitProcessor& processor;
     KesitLookAndFeel look;
     TextButton record, open { "OPEN WAV" }, preview { "PREVIEW" }, undo { "UNDO" }, redo { "REDO" },
-              exportWav { "EXPORT WAV" }, dragToDaw { "DRAG TO DAW" }, apply { "APPLY EFFECT" };
+              exportWav { "EXPORT WAV" }, dragToDaw { "DRAG TO DAW" };
     TextButton effects[FX_COUNT];
     Slider knobs[5];
     Label labels[5];
@@ -335,7 +358,7 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer
     const char* parameterNames[5] = { "AMOUNT", "PITCH", "DRIVE", "BRIGHT", "BPM" };
     std::unique_ptr<FileChooser> chooser;
     Rectangle<int> waveform { 24, 112, 932, 230 };
-    int selectionStart = 0, selectionEnd = 0, activeEffect = 0;
+    int selectionStart = 0, selectionEnd = 0, activeEffect = 0, activeRegionIndex = -1;
 
     KesitEditor (KesitProcessor& p) : AudioProcessorEditor (p), processor (p)
     {
@@ -354,7 +377,7 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer
             {
                 saveValues(); activeEffect = fx;
                 for (int i = 0; i < FX_COUNT; ++i) effects[i].setToggleState (i == fx, dontSendNotification);
-                loadValues(); look.accent = fxColours[fx]; updateColours(); repaint();
+                loadValues(); look.accent = fxColours[fx]; updateColours(); updateLiveEffect(); repaint();
             };
         }
         for (int k = 0; k < 5; ++k)
@@ -372,8 +395,9 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer
             labels[k].setJustificationType (Justification::centred);
             labels[k].setColour (Label::textColourId, Colour (0xff9eabc0));
             addAndMakeVisible (knobs[k]); addAndMakeVisible (labels[k]);
+            knobs[k].onValueChange = [this] { saveValues(); updateLiveEffect(); };
         }
-        for (auto* button : { &record, &open, &preview, &undo, &redo, &exportWav, &dragToDaw, &apply })
+        for (auto* button : { &record, &open, &preview, &undo, &redo, &exportWav, &dragToDaw })
         {
             button->setLookAndFeel (&look);
             button->setColour (TextButton::textColourOffId, Colours::white);
@@ -384,16 +408,6 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer
         effects[0].setToggleState (true, dontSendNotification);
         loadValues(); look.accent = fxColours[0]; updateColours();
 
-        apply.onClick = [this]
-        {
-            saveValues();
-            if (selectionEnd - selectionStart < 64 || processor.source.getNumSamples() == 0) return;
-            processor.rememberUndo();
-            processor.regions.push_back ({ selectionStart, selectionEnd, activeEffect,
-                values[activeEffect][0], values[activeEffect][1], values[activeEffect][2],
-                values[activeEffect][3], values[activeEffect][4] });
-            processor.render(); repaint();
-        };
         record.onClick = [this]
         {
             if (! processor.isRecording)
@@ -407,7 +421,7 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer
             AudioBuffer<float> audio (2, count);
             for (int ch = 0; ch < 2; ++ch) audio.copyFrom (ch, 0, processor.capture, ch, 0, count);
             processor.setSource (std::move (audio), processor.hostRate);
-            selectionStart = selectionEnd = 0; repaint();
+            selectionStart = selectionEnd = 0; activeRegionIndex = -1; repaint();
         };
         open.onClick = [this]
         {
@@ -421,7 +435,7 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer
                     AudioBuffer<float> audio (2, (int) reader->lengthInSamples);
                     reader->read (&audio, 0, audio.getNumSamples(), 0, true, true);
                     processor.setSource (std::move (audio), reader->sampleRate);
-                    selectionStart = selectionEnd = 0; repaint();
+                    selectionStart = selectionEnd = 0; activeRegionIndex = -1; repaint();
                 });
         };
         preview.onClick = [this]
@@ -446,11 +460,35 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer
         dragToDaw.removeMouseListener (this);
         for (auto& b : effects) b.setLookAndFeel (nullptr);
         for (auto& k : knobs) k.setLookAndFeel (nullptr);
-        for (auto* b : { &record, &open, &preview, &undo, &redo, &exportWav, &dragToDaw, &apply }) b->setLookAndFeel (nullptr);
+        for (auto* b : { &record, &open, &preview, &undo, &redo, &exportWav, &dragToDaw }) b->setLookAndFeel (nullptr);
         setLookAndFeel (nullptr);
     }
     void saveValues() { for (int k = 0; k < 5; ++k) values[activeEffect][k] = (float) knobs[k].getValue(); }
     void loadValues() { for (int k = 0; k < 5; ++k) knobs[k].setValue (values[activeEffect][k], dontSendNotification); }
+
+    void updateLiveEffect()
+    {
+        if (processor.source.getNumSamples() == 0 || selectionEnd - selectionStart < 64)
+            return;
+
+        Region updated { selectionStart, selectionEnd, activeEffect,
+            values[activeEffect][0], values[activeEffect][1], values[activeEffect][2],
+            values[activeEffect][3], values[activeEffect][4] };
+
+        if (activeRegionIndex < 0 || activeRegionIndex >= (int) processor.regions.size())
+        {
+            processor.rememberUndo();
+            processor.regions.push_back (updated);
+            activeRegionIndex = (int) processor.regions.size() - 1;
+        }
+        else
+        {
+            processor.regions[(size_t) activeRegionIndex] = updated;
+        }
+
+        processor.render();
+        repaint();
+    }
     void updateColours()
     {
         look.accent = fxColours[activeEffect];
@@ -482,7 +520,7 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer
     void mouseDown (const MouseEvent& e) override
     {
         if (e.eventComponent == this && waveform.contains (e.getPosition()))
-        { selectionStart = selectionEnd = sampleAt (e.x); repaint(); }
+        { activeRegionIndex = -1; selectionStart = selectionEnd = sampleAt (e.x); repaint(); }
     }
     void mouseDrag (const MouseEvent& e) override
     {
@@ -495,6 +533,7 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer
         }
         else if (waveform.contains (e.getMouseDownPosition()))
         {
+            activeRegionIndex = -1;
             const int a = sampleAt (e.getMouseDownX()), b = sampleAt (e.x);
             selectionStart = jmin (a, b); selectionEnd = jmax (a, b); repaint();
         }
@@ -559,7 +598,7 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer
         g.drawText ("Turn a knob or type a value into its number field.", 690, 438, 250, 18, Justification::centredRight);
         // Footer note
         g.setColour (Colour (0xff59677d)); g.setFont (Font (9.5f));
-        g.drawText ("SELECT A REGION ON THE WAVEFORM  •  CHOOSE AN EFFECT  •  APPLY", 24, 685, 600, 14, Justification::centredLeft);
+        g.drawText ("SELECT A REGION  •  CHOOSE AN EFFECT  •  TURN A KNOB TO HEAR IT", 24, 685, 600, 14, Justification::centredLeft);
     }
     void resized() override
     {
@@ -572,7 +611,7 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer
             knobs[i].setBounds (x, 480, 112, 128);
         }
         preview.setBounds (24, 636, 112, 36); undo.setBounds (148, 636, 88, 36);
-        redo.setBounds (248, 636, 88, 36); apply.setBounds (362, 632, 164, 44);
+        redo.setBounds (248, 636, 88, 36);
         exportWav.setBounds (692, 636, 118, 36); dragToDaw.setBounds (824, 636, 118, 36);
     }
 };
