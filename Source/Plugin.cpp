@@ -1309,7 +1309,7 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer, Timer
             g.strokePath (rim, PathStrokeType (2.0f, PathStrokeType::curved, PathStrokeType::rounded));
         }
 
-remove old overlay        // Footer / status.
+// Footer / status.
         g.setColour (Colour (0xff6f7f96));
         g.setFont (bodyFont (9.0f, true));
         g.drawText ("SEÇ  →  AYARLA  →  UYGULA  →  DİNLE", 26, 770, 420, 14, Justification::centredLeft);
