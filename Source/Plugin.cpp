@@ -798,7 +798,6 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer, Timer
         setResizeLimits (900, 680, 1600, 1100);
         setSize (1100, 800);
         startTimerHz (30);
-        processor.triggerStartupSound();
 
         for (int fx = 0; fx < FX_COUNT; ++fx)
         {
