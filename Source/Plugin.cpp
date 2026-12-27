@@ -562,9 +562,10 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer
         g.setColour (look.accent); g.fillEllipse (350, 47, 7, 7);
         g.setColour (muted); g.setFont (Font (10.0f));
         g.drawText (processor.source.getNumSamples() > 0 ? "AUDIO LOADED" : "NO AUDIO LOADED", 364, 42, 130, 18, Justification::centredLeft);
-        // Waveform panel
-        g.setColour (panel); g.fillRoundedRectangle (waveform.toFloat(), 14.0f);
-        g.setColour (border); g.drawRoundedRectangle (waveform.toFloat(), 14.0f, 1.0f);
+        // Waveform panel (paint in the design coordinate system; mouse hit-area is scaled in resized()).
+        const Rectangle<int> waveDraw (24, 112, 932, 230);
+        g.setColour (panel); g.fillRoundedRectangle (waveDraw.toFloat(), 14.0f);
+        g.setColour (border); g.drawRoundedRectangle (waveDraw.toFloat(), 14.0f, 1.0f);
         const int count = processor.rendered.getNumSamples();
         if (count == 0)
         {
@@ -575,25 +576,25 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer
         {
             const float middle = (float) waveform.getCentreY();
             g.setColour (look.accent.withAlpha (0.12f));
-            g.drawHorizontalLine ((int) middle, (float) waveform.getX() + 12, (float) waveform.getRight() - 12);
+            g.drawHorizontalLine ((int) middle, (float) waveDraw.getX() + 12, (float) waveDraw.getRight() - 12);
             Path wave;
-            for (int x = 0; x < waveform.getWidth(); ++x)
+            for (int x = 0; x < waveDraw.getWidth(); ++x)
             {
                 const int a = (int) ((int64) x * count / waveform.getWidth());
                 const int b = jmax (a + 1, (int) ((int64) (x + 1) * count / waveform.getWidth()));
                 const float peak = processor.rendered.getMagnitude (0, a, jmin (b - a, count - a));
                 const float h = jmax (1.0f, peak * (float) waveform.getHeight() * 0.43f);
-                wave.startNewSubPath ((float) waveform.getX() + x, middle - h);
+                wave.startNewSubPath ((float) waveDraw.getX() + x, middle - h);
                 wave.lineTo ((float) waveform.getX() + x, middle + h);
             }
             g.setColour (look.accent.withAlpha (0.92f)); g.strokePath (wave, PathStrokeType (1.3f));
             if (selectionEnd > selectionStart)
             {
-                const float sx = waveform.getX() + (float) selectionStart / count * waveform.getWidth();
-                const float sw = (float) (selectionEnd - selectionStart) / count * waveform.getWidth();
-                g.setColour (look.accent.withAlpha (0.17f)); g.fillRect (sx, (float) waveform.getY(), sw, (float) waveform.getHeight());
-                g.setColour (look.accent); g.drawVerticalLine ((int) sx, (float) waveform.getY(), (float) waveform.getBottom());
-                g.drawVerticalLine ((int) (sx + sw), (float) waveform.getY(), (float) waveform.getBottom());
+                const float sx = waveDraw.getX() + (float) selectionStart / count * waveDraw.getWidth();
+                const float sw = (float) (selectionEnd - selectionStart) / count * waveDraw.getWidth();
+                g.setColour (look.accent.withAlpha (0.17f)); g.fillRect (sx, (float) waveDraw.getY(), sw, (float) waveDraw.getHeight());
+                g.setColour (look.accent); g.drawVerticalLine ((int) sx, (float) waveDraw.getY(), (float) waveDraw.getBottom());
+                g.drawVerticalLine ((int) (sx + sw), (float) waveDraw.getY(), (float) waveDraw.getBottom());
             }
         }
         // Effect selector and parameter card
