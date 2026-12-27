@@ -67,7 +67,7 @@ static void processRegion (AudioBuffer<float>& buffer, const Region& r, double s
     const float bright = jlimit (0.0f, 1.0f, r.bright);
     const double bpm = jlimit (40.0, 240.0, (double) r.bpm);
     const int beat = jmax (64, (int) std::round (sampleRate * 60.0 / bpm));
-    const int fadeLength = jmax (24, (int) (sampleRate * 0.004));
+    const int fadeLength = jmax (32, (int) (sampleRate * 0.008));
     const int echoLength = jmax (64, jmin (length / 5, (int) (sampleRate * 0.14)));
     const int echoGap = jmax (64, beat / 4);
 
@@ -84,7 +84,6 @@ static void processRegion (AudioBuffer<float>& buffer, const Region& r, double s
         const float lpCoefficient = (float) std::exp (-MathConstants<double>::twoPi * phoneCutoff / sampleRate);
         const float tapeLpCoefficient = (float) std::exp (-MathConstants<double>::twoPi * 8500.0 / sampleRate);
         double wowPhase = 0.0;
-        double tapePosition = 0.0;
 
         const int divisions = amount < 0.25f ? 2 : amount < 0.50f ? 4 : amount < 0.75f ? 8 : 16;
         const int stutterSlice = jmax (48, beat / divisions);
@@ -124,13 +123,14 @@ static void processRegion (AudioBuffer<float>& buffer, const Region& r, double s
 
                 case 3: // TAPE: audible speed drift, softened top end and tape saturation.
                 {
-                    const double wow = std::sin (wowPhase) * (0.002 + amount * 0.010);
-                    const double flutter = std::sin (wowPhase * 8.7) * (0.0004 + amount * 0.0018);
-                    const double speed = jlimit (0.965, 1.035, 1.0 + wow + flutter);
-                    tapePosition = jmin ((double) length - 2.001, tapePosition + speed);
-                    const int readIndex = jlimit (0, length - 2, (int) tapePosition);
-                    const float fraction = (float) (tapePosition - readIndex);
-                    y = input[readIndex] + (input[readIndex + 1] - input[readIndex]) * fraction;
+                    // Modulated playback position creates wow/flutter without running
+                    // into the end of the buffer and freezing on its final sample.
+                    const double wow = std::sin (wowPhase) * (0.0015 + amount * 0.0045);
+                    const double flutter = std::sin (wowPhase * 8.7) * (0.00015 + amount * 0.00065);
+                    const double modulation = (wow + flutter) * sampleRate;
+                    const double readPosition = jlimit (0.0, (double) length - 1.001,
+                                                        (double) i + modulation);
+                    y = readLinear (input, length, readPosition);
                     tapeLow = tapeLpCoefficient * tapeLow + (1.0f - tapeLpCoefficient) * y;
                     const float saturated = std::tanh (tapeLow * (1.2f + amount * 3.0f + drive * 8.0f));
                     y = tapeLow * (1.0f - amount * 0.20f) + saturated * (0.75f + amount * 0.25f);
@@ -153,10 +153,13 @@ static void processRegion (AudioBuffer<float>& buffer, const Region& r, double s
                 case 5: // DOUBLER: dry centre with offset, pitch-spread stereo voices.
                 {
                     const int delay = (int) (sampleRate * (channel == 0 ? 0.021 : 0.031));
-                    const int readIndex = jmax (0, i - delay);
                     const double ratio = channel == 0 ? 1.006 : 0.994;
-                    const float doubled = pitchRead (input, length, readIndex, ratio, sampleRate * 0.065);
-                    y = original * 0.72f + doubled * 0.58f;
+                    const float doubled = pitchRead (input, length, jmax (0, i - delay),
+                                                     ratio, sampleRate * 0.065);
+                    // Keep the dry/wet sum bounded instead of adding two near-full
+                    // level voices, which was causing large peaks at high Amount.
+                    const float wetMix = amount * 0.32f;
+                    y = original * (1.0f - wetMix) + doubled * wetMix;
                     break;
                 }
 
@@ -209,6 +212,21 @@ static void processRegion (AudioBuffer<float>& buffer, const Region& r, double s
                     wet[(size_t) (echoStart + i)] += dry[(size_t) (sourceStart + i)] * echoGain * fade;
                 }
                 echoGain *= 0.55f;
+            }
+        }
+
+        // Safety ceiling applies only to this processed selection. Samples outside
+        // the region remain bit-identical to the input and are never limited.
+        constexpr float ceiling = 0.98f;
+        constexpr float kneeStart = 0.88f;
+        for (auto& sample : wet)
+        {
+            const float magnitude = std::abs (sample);
+            if (magnitude > kneeStart)
+            {
+                const float limited = kneeStart + (ceiling - kneeStart)
+                    * std::tanh ((magnitude - kneeStart) / (ceiling - kneeStart));
+                sample = std::copysign (limited, sample);
             }
         }
 
@@ -383,6 +401,9 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer
             effects[fx].onClick = [this, fx]
             {
                 saveValues(); activeEffect = fx;
+                // Selecting another effect starts a new layer on the current
+                // selection. Knob changes then edit only that newest layer.
+                activeRegionIndex = -1;
                 for (int i = 0; i < FX_COUNT; ++i) effects[i].setToggleState (i == fx, dontSendNotification);
                 loadValues(); look.accent = fxColours[fx]; updateColours(); updateLiveEffect(); repaint();
             };
