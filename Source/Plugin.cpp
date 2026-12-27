@@ -1,4 +1,5 @@
 #include <juce_audio_utils/juce_audio_utils.h>
+#include "BinaryData.h"
 #include <array>
 #include <vector>
 #include <cmath>
@@ -13,7 +14,27 @@ constexpr int PARAM_COUNT = 5;
 constexpr int STATE_MAGIC = 0x4B534954;
 constexpr int STATE_VERSION = 2;
 
+
 static String T (const char* s) { return String::fromUTF8 (s); }
+
+static Typeface::Ptr headingTypeface()
+{
+    static auto face = Typeface::createSystemTypefaceFor (BinaryData::Oxanium_ttf, (size_t) BinaryData::Oxanium_ttfSize);
+    return face;
+}
+static Typeface::Ptr bodyTypeface (bool bold = false)
+{
+    if (bold)
+    {
+        static auto face = Typeface::createSystemTypefaceFor (BinaryData::Barlow_SemiBold_ttf, (size_t) BinaryData::Barlow_SemiBold_ttfSize);
+        return face;
+    }
+    static auto face = Typeface::createSystemTypefaceFor (BinaryData::Barlow_Regular_ttf, (size_t) BinaryData::Barlow_Regular_ttfSize);
+    return face;
+}
+static Font headingFont (float size) { return Font (FontOptions (size).withTypeface (headingTypeface())); }
+static Font bodyFont (float size, bool bold = false) { return Font (FontOptions (size).withTypeface (bodyTypeface (bold))); }
+
 
 static const char* fxNames[FX_COUNT] =
 {
@@ -690,13 +711,13 @@ struct KesitLookAndFeel : LookAndFeel_V4
         auto bounds = button.getLocalBounds().toFloat().reduced (8.0f, 2.0f);
         const float fontSize = jlimit (10.0f, 15.0f, bounds.getHeight() * 0.34f);
         g.setColour (button.isEnabled() ? Colours::white : Colour (0xff667386));
-        g.setFont (Font (FontOptions (fontSize).withName ("Segoe UI").withStyle ("Bold")));
+        g.setFont (bodyFont (fontSize, true));
         g.drawFittedText (button.getButtonText(), bounds.toNearestInt(), Justification::centred, 1);
     }
 
     Font uiFont (float size, bool bold = false) const
     {
-        return Font (FontOptions (size).withName ("Segoe UI").withStyle (bold ? "Bold" : "Regular"));
+        return bodyFont (size, bold);
     }
 };
 
@@ -1066,18 +1087,18 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer, Timer
         g.setColour (look.accent);
         g.drawEllipse (32, 28, 48, 48, 1.2f);
         g.setColour (Colours::white);
-        g.setFont (Font (FontOptions (28.0f).withName ("Segoe UI").withStyle ("Bold")));
+        g.setFont (headingFont (28.0f));
         g.drawText ("K", 32, 31, 48, 42, Justification::centred);
-        g.setFont (Font (FontOptions (28.0f).withName ("Segoe UI").withStyle ("Bold")));
+        g.setFont (headingFont (28.0f));
         g.drawText ("KESİT", 92, 25, 180, 36, Justification::centredLeft);
         g.setColour (Colour (0xff9aa9bf));
-        g.setFont (Font (FontOptions (10.5f).withName ("Segoe UI").withStyle ("Bold")));
+        g.setFont (bodyFont (10.5f, true));
         g.drawText ("VOKAL EFEKT İSTASYONU     /     VST3", 94, 62, 290, 16, Justification::centredLeft);
 
         g.setColour (look.accent);
         g.fillEllipse (410, 48, 7, 7);
         g.setColour (Colour (0xffa8b5c8));
-        g.setFont (Font (FontOptions (10.0f).withName ("Segoe UI").withStyle ("Bold")));
+        g.setFont (bodyFont (10.0f, true));
         g.drawText (processor.source.getNumSamples() > 0 ? "SES HAZIR" : "SES BEKLENİYOR",
                     424, 42, 150, 18, Justification::centredLeft);
 
@@ -1087,14 +1108,14 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer, Timer
                 peak = jmax (peak, processor.rendered.getMagnitude (ch, 0, processor.rendered.getNumSamples()));
         const float peakDb = Decibels::gainToDecibels (peak, -100.0f);
         g.setColour (peak > 0.985f ? Colour (0xffffb454) : Colour (0xffb9c5d7));
-        g.setFont (Font (FontOptions (11.0f).withName ("Segoe UI").withStyle ("Bold")));
+        g.setFont (bodyFont (11.0f, true));
         g.drawText ("ÇIKIŞ  " + String (peakDb, 1) + " dBFS", 590, 42, 145, 18, Justification::centredLeft);
 
         // Waveform display.
         const Rectangle<float> wave (24, 112, 1052, 270);
         drawPanel (g, wave, 16.0f);
         g.setColour (Colour (0xff8190a8));
-        g.setFont (Font (FontOptions (10.0f).withName ("Segoe UI").withStyle ("Bold")));
+        g.setFont (bodyFont (10.0f, true));
         g.drawText ("DALGA FORMU  /  BÖLGE SEÇ", 42, 124, 330, 18, Justification::centredLeft);
         g.setColour (Colour (0xff33445d));
         g.drawHorizontalLine (247, 42.0f, 1058.0f);
@@ -1104,7 +1125,7 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer, Timer
         if (count <= 0)
         {
             g.setColour (Colour (0xff8b9ab0));
-            g.setFont (Font (FontOptions (15.0f).withName ("Segoe UI").withStyle ("Bold")));
+            g.setFont (bodyFont (15.0f, true));
             g.drawText ("VOKALİ SÜRÜKLE / DOSYA AÇ / DAW'DAN KAYDET",
                         wave.reduced (20.0f).toNearestInt(), Justification::centred);
         }
@@ -1149,7 +1170,7 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer, Timer
 
         // Applied layer strip.
         g.setColour (Colour (0xff9aa9bf));
-        g.setFont (Font (FontOptions (9.5f).withName ("Segoe UI").withStyle ("Bold")));
+        g.setFont (bodyFont (9.5f, true));
         g.drawText ("KATMANLAR", 42, 356, 62, 14, Justification::centredLeft);
         int layerX = 110;
         for (int i = 0; i < (int) processor.edit.regions.size() && i < 12; ++i)
@@ -1160,7 +1181,7 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer, Timer
             g.fillRoundedRectangle ((float) layerX, 354.0f, 92.0f, 19.0f, 5.0f);
             g.setColour (i == processor.edit.selectedLayer ? c : Colour (0xff708098));
             g.drawRoundedRectangle ((float) layerX, 354.0f, 92.0f, 19.0f, 5.0f, 1.0f);
-            g.setFont (Font (FontOptions (8.5f).withName ("Segoe UI").withStyle ("Bold")));
+            g.setFont (bodyFont (8.5f, true));
             g.drawText (String (i + 1) + "  " + fxNames[layer.effect] + (layer.bypass ? "  OFF" : ""),
                         layerX + 4, 355, 84, 16, Justification::centred);
             layerX += 98;
@@ -1168,7 +1189,7 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer, Timer
 
         // Effect selector.
         g.setColour (Colour (0xffaab7ca));
-        g.setFont (Font (FontOptions (10.5f).withName ("Segoe UI").withStyle ("Bold")));
+        g.setFont (bodyFont (10.5f, true));
         g.drawText ("01  /  EFEKT MOTORU", 26, 397, 250, 18, Justification::centredLeft);
         g.setColour (look.accent);
         g.drawText (fxDescriptions[processor.edit.activeEffect], 670, 397, 386, 18, Justification::centredRight);
@@ -1176,12 +1197,12 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer, Timer
         // Parameter panel.
         drawPanel (g, Rectangle<float> (20, 472, 1060, 218), 17.0f);
         g.setColour (Colour (0xffaab7ca));
-        g.setFont (Font (FontOptions (10.5f).withName ("Segoe UI").withStyle ("Bold")));
+        g.setFont (bodyFont (10.5f, true));
         g.drawText ("02  /  SES TASARIMI", 40, 486, 240, 18, Justification::centredLeft);
         g.setColour (look.accent.withAlpha (0.75f));
         g.fillRoundedRectangle (40, 510, 38, 3, 1.5f);
         g.setColour (Colour (0xff74839a));
-        g.setFont (Font (FontOptions (9.5f).withName ("Segoe UI")));
+        g.setFont (bodyFont (9.5f, false));
         g.drawText ("HASSAS KONTROLLER  /  ANLIK DEĞERLER", 755, 486, 300, 18, Justification::centredRight);
 
 
@@ -1213,21 +1234,30 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer, Timer
             g.setColour (look.accent.withAlpha (alpha));
             g.drawEllipse (430, 290, 240, 240, 2.0f);
             g.setColour (Colours::white.withAlpha (alpha));
-            g.setFont (Font (FontOptions (54.0f).withName ("Segoe UI").withStyle ("Bold")));
-            g.drawText ("KESİT", 350, 340, 400, 80, Justification::centred);
+            g.setFont (headingFont (62.0f));
+            g.drawText ("KESİT", 350, 320, 400, 88, Justification::centred);
             g.setColour (look.accent.withAlpha (alpha));
-            g.setFont (Font (FontOptions (14.0f).withName ("Segoe UI").withStyle ("Bold")));
-            g.drawText ("PROFESYONEL VOKAL EFEKT İSTASYONU", 300, 430, 500, 28, Justification::centred);
+            g.setFont (bodyFont (14.0f, true));
+            g.setFont (bodyFont (20.0f, true));
+            g.drawText ("KESİT'e hoş geldin", 300, 414, 500, 34, Justification::centred);
+            g.setFont (bodyFont (12.0f, true));
+            g.drawText ("VOCAL FX STUDIO  (VOKAL EFEKT STÜDYOSU)", 300, 454, 500, 22, Justification::centred);
             g.setColour (Colour (0xff8290a6).withAlpha (alpha));
-            g.setFont (Font (FontOptions (10.0f).withName ("Segoe UI")));
-            g.drawText ("HAZIRLANIYOR", 400, 486, 300, 20, Justification::centred);
+            g.setFont (bodyFont (10.0f, false));
+            g.drawText ("YÜKLENİYOR  /  PLEASE WAIT", 400, 496, 300, 20, Justification::centred);
             g.setColour (look.accent.withAlpha (alpha * 0.7f));
-            g.fillRoundedRectangle (460, 518, 180.0f * (1.0f - splashFrames / 72.0f), 3.0f, 1.5f);
+            g.setColour (Colour (0xff253147).withAlpha (alpha));
+            g.fillRoundedRectangle (430, 532, 240, 5.0f, 2.5f);
+            g.setColour (look.accent.withAlpha (alpha));
+            g.fillRoundedRectangle (430, 532, 240.0f * (1.0f - splashFrames / 72.0f), 5.0f, 2.5f);
+            g.setFont (bodyFont (10.0f, true));
+            g.setColour (Colour (0xffa9b7cc).withAlpha (alpha));
+            g.drawText (String ((int) ((1.0f - splashFrames / 72.0f) * 100.0f)) + "%", 430, 546, 240, 16, Justification::centred);
         }
 
         // Footer / status.
         g.setColour (Colour (0xff6f7f96));
-        g.setFont (Font (FontOptions (9.0f).withName ("Segoe UI").withStyle ("Bold")));
+        g.setFont (bodyFont (9.0f, true));
         g.drawText ("SEÇ  →  AYARLA  →  UYGULA  →  DİNLE", 26, 770, 420, 14, Justification::centredLeft);
         g.setColour (look.accent.withAlpha (0.8f));
         g.fillEllipse (1045, 773, 6, 6);
