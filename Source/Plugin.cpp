@@ -768,6 +768,7 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer, Timer
     bool draggingSelection = false;
     float rgbPhase = 0.0f;
     int splashFrames = 132;
+    int transitionFrames = 0;
 
     void setMainInterfaceVisible (bool shouldShow)
     {
@@ -797,6 +798,7 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer, Timer
         setResizeLimits (900, 680, 1600, 1100);
         setSize (1100, 800);
         startTimerHz (30);
+        processor.triggerStartupSound();
 
         for (int fx = 0; fx < FX_COUNT; ++fx)
         {
@@ -896,8 +898,13 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer, Timer
         {
             --splashFrames;
             if (splashFrames == 0)
+            {
                 setMainInterfaceVisible (true);
+                transitionFrames = 27;
+            }
         }
+        else if (transitionFrames > 0)
+            --transitionFrames;
         repaint();
     }
 
@@ -1356,6 +1363,23 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer, Timer
         g.drawText ("SELECT  →  SHAPE  →  APPLY  →  PREVIEW", 26, 770, 420, 14, Justification::centredLeft);
         g.setColour (look.accent.withAlpha (0.8f));
         g.fillEllipse (1045, 773, 6, 6);
+        // Cinematic hand-off: a red scan gate sweeps away to reveal the FX workstation.
+        if (transitionFrames > 0)
+        {
+            const float p = 1.0f - (float) transitionFrames / 27.0f;
+            const float alpha = (1.0f - p) * 0.88f;
+            const float beamX = -260.0f + p * 1620.0f;
+            g.setColour (Colour (0xff07070b).withAlpha (alpha * 0.82f));
+            g.fillRect (0, 0, 1100, 800);
+            g.setGradientFill (ColourGradient (Colours::transparentBlack, beamX - 170.0f, 0.0f,
+                                                Colour (0xffff294d).withAlpha (alpha), beamX, 0.0f, false));
+            g.fillRect (0, 0, 1100, 800);
+            g.setColour (Colour (0xffff294d).withAlpha (alpha * 0.75f));
+            g.fillRect (roundToInt (beamX), 0, 3, 800);
+            g.setColour (Colours::white.withAlpha (alpha * 0.12f));
+            g.fillRect (roundToInt (beamX) + 4, 0, 1, 800);
+        }
+
     }
 
     void resized() override
