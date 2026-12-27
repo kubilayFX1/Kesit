@@ -8,7 +8,7 @@ using namespace juce;
 static String T (const char* s) { return String::fromUTF8 (s); }
 
 static constexpr int FX_COUNT = 7;
-static const char* fxNames[FX_COUNT] = { "REVERSE", "THROW", "STUTTER", "TAPE", "DEMON", "DOUBLER", "PHONE" };
+static const char* fxNames[FX_COUNT] = { "REVERSE (TERS)", "THROW (EKO)", "STUTTER (TEKRAR)", "TAPE (BANT)", "DEMON (KALIN SES)", "DOUBLER (KATLAMA)", "PHONE (TELEFON)" };
 static const Colour fxColours[FX_COUNT] = {
     Colour (0xffb78aff), Colour (0xff42d9ed), Colour (0xffffb454),
     Colour (0xff54e0ad), Colour (0xffff647c), Colour (0xfff28bd5),
@@ -80,7 +80,8 @@ static void processRegion (AudioBuffer<float>& buffer, const Region& r, double s
 
         float hpState = 0.0f, lpState = 0.0f, tapeLow = 0.0f, brightLow = 0.0f;
         const float hpCoefficient = (float) std::exp (-MathConstants<double>::twoPi * 280.0 / sampleRate);
-        const float lpCoefficient = (float) std::exp (-MathConstants<double>::twoPi * 3000.0 / sampleRate);
+        const float phoneCutoff = 2600.0f + bright * 1500.0f;
+        const float lpCoefficient = (float) std::exp (-MathConstants<double>::twoPi * phoneCutoff / sampleRate);
         const float tapeLpCoefficient = (float) std::exp (-MathConstants<double>::twoPi * 8500.0 / sampleRate);
         double wowPhase = 0.0;
         double tapePosition = 0.0;
@@ -109,11 +110,15 @@ static void processRegion (AudioBuffer<float>& buffer, const Region& r, double s
                     const int inBeat = i - beatStart;
                     const int inSlice = inBeat % stutterSlice;
                     const int sourceIndex = jmin (length - 1, beatStart + inSlice);
-                    const int edge = jmin (48, jmax (8, stutterSlice / 5));
-                    const float fadeIn = jmin (1.0f, (float) inSlice / (float) edge);
-                    const float fadeOut = jmin (1.0f, (float) (stutterSlice - 1 - inSlice) / (float) edge);
-                    const float seam = jmin (fadeIn, fadeOut);
-                    y = original + amount * seam * (input[sourceIndex] - original);
+                    const int edge = jmin (96, jmax (12, stutterSlice / 4));
+                    float repeated = input[sourceIndex];
+                    if (inSlice < edge && beatStart > 0)
+                    {
+                        const float t = (float) inSlice / (float) edge;
+                        const float oldTail = input[jmax (0, beatStart - edge + inSlice)];
+                        repeated = oldTail * (1.0f - t) + repeated * t;
+                    }
+                    y = original + amount * (repeated - original);
                     break;
                 }
 
@@ -127,7 +132,7 @@ static void processRegion (AudioBuffer<float>& buffer, const Region& r, double s
                     const float fraction = (float) (tapePosition - readIndex);
                     y = input[readIndex] + (input[readIndex + 1] - input[readIndex]) * fraction;
                     tapeLow = tapeLpCoefficient * tapeLow + (1.0f - tapeLpCoefficient) * y;
-                    const float saturated = std::tanh (tapeLow * (1.4f + amount * 5.5f));
+                    const float saturated = std::tanh (tapeLow * (1.2f + amount * 3.0f + drive * 8.0f));
                     y = tapeLow * (1.0f - amount * 0.20f) + saturated * (0.75f + amount * 0.25f);
                     wowPhase += MathConstants<double>::twoPi * (0.25 + amount * 1.2) / sampleRate;
                     break;
@@ -138,7 +143,7 @@ static void processRegion (AudioBuffer<float>& buffer, const Region& r, double s
                     const double semitones = jlimit (-24.0, 12.0, (double) r.pitch);
                     const double ratio = std::pow (2.0, semitones / 12.0);
                     const float pitched = pitchRead (input, length, i, ratio, sampleRate * 0.085);
-                    const float crushed = std::tanh (pitched * (2.0f + amount * 18.0f));
+                    const float crushed = std::tanh (pitched * (2.0f + amount * 10.0f + drive * 16.0f));
                     const float sub = pitchRead (input, length, i, 0.5, sampleRate * 0.11);
                     y = pitched * (1.0f - amount * 0.28f) + crushed * (amount * 0.48f)
                       + sub * (amount * 0.20f);
@@ -160,8 +165,8 @@ static void processRegion (AudioBuffer<float>& buffer, const Region& r, double s
                     hpState = hpCoefficient * hpState + (1.0f - hpCoefficient) * original;
                     const float highPassed = original - hpState;
                     lpState = lpCoefficient * lpState + (1.0f - lpCoefficient) * highPassed;
-                    const float compressed = std::tanh (lpState * (3.0f + amount * 5.0f));
-                    const float telephone = compressed * (1.15f + amount * 0.35f);
+                    const float compressed = std::tanh (lpState * (2.2f + drive * 8.0f));
+                    const float telephone = compressed;
                     y = original + amount * (telephone - original);
                     break;
                 }
@@ -363,7 +368,9 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer
     KesitEditor (KesitProcessor& p) : AudioProcessorEditor (p), processor (p)
     {
         setLookAndFeel (&look);
-        setSize (980, 720);
+        setResizable (true, true);
+        setResizeLimits (760, 560, 1400, 1000);
+        setSize (860, 632);
         for (int fx = 0; fx < FX_COUNT; ++fx)
         {
             for (int k = 0; k < 5; ++k) values[fx][k] = defaults[fx][k];
@@ -540,8 +547,11 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer
     }
     void paint (Graphics& g) override
     {
+        const float sx = (float) getWidth() / 980.0f;
+        const float sy = (float) getHeight() / 720.0f;
         const Colour bg (0xff070b12), panel (0xff101827), border (0xff263349), muted (0xff8997ad);
         g.fillAll (bg);
+        g.addTransform (AffineTransform::scale (sx, sy));
         g.setGradientFill (ColourGradient (Colour (0xff141d2d), 0, 0, bg, 980, 720, false));
         g.fillRect (getLocalBounds());
         // Header
@@ -602,17 +612,26 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer
     }
     void resized() override
     {
-        record.setBounds (690, 35, 122, 36); open.setBounds (826, 35, 116, 36);
-        for (int i = 0; i < FX_COUNT; ++i) effects[i].setBounds (24 + i * 134, 380, 124, 38);
+        const float sx = (float) getWidth() / 980.0f;
+        const float sy = (float) getHeight() / 720.0f;
+        waveform = Rectangle<int> (roundToInt (24 * sx), roundToInt (112 * sy),
+                                   roundToInt (932 * sx), roundToInt (230 * sy));
+        auto place = [sx, sy] (Component& c, int x, int y, int w, int h)
+        {
+            c.setBounds (roundToInt (x * sx), roundToInt (y * sy),
+                         roundToInt (w * sx), roundToInt (h * sy));
+        };
+        place (record, 690, 35, 122, 36); place (open, 826, 35, 116, 36);
+        for (int i = 0; i < FX_COUNT; ++i) place (effects[i], 24 + i * 134, 380, 124, 38);
         for (int i = 0; i < 5; ++i)
         {
             const int x = 58 + i * 178;
-            labels[i].setBounds (x, 466, 112, 18);
-            knobs[i].setBounds (x, 480, 112, 128);
+            place (labels[i], x, 466, 112, 18);
+            place (knobs[i], x, 480, 112, 128);
         }
-        preview.setBounds (24, 636, 112, 36); undo.setBounds (148, 636, 88, 36);
-        redo.setBounds (248, 636, 88, 36);
-        exportWav.setBounds (692, 636, 118, 36); dragToDaw.setBounds (824, 636, 118, 36);
+        place (preview, 24, 636, 112, 36); place (undo, 148, 636, 88, 36);
+        place (redo, 248, 636, 88, 36);
+        place (exportWav, 692, 636, 118, 36); place (dragToDaw, 824, 636, 118, 36);
     }
 };
 
