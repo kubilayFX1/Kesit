@@ -1,33 +1,67 @@
 #include <juce_audio_utils/juce_audio_utils.h>
+#include <array>
 #include <vector>
 #include <cmath>
 #include <algorithm>
 
 using namespace juce;
 
+namespace
+{
+constexpr int FX_COUNT = 7;
+constexpr int PARAM_COUNT = 5;
+constexpr int STATE_MAGIC = 0x4B534954;
+constexpr int STATE_VERSION = 2;
+
 static String T (const char* s) { return String::fromUTF8 (s); }
 
-static constexpr int FX_COUNT = 7;
-static const char* fxNames[FX_COUNT] = { "REVERSE (TERS)", "THROW (EKO)", "STUTTER (TEKRAR)", "TAPE (BANT)", "DEMON (KALIN SES)", "DOUBLER (KATLAMA)", "PHONE (TELEFON)" };
-static const Colour fxColours[FX_COUNT] = {
+static const char* fxNames[FX_COUNT] =
+{
+    "REVERSE", "THROW", "STUTTER", "TAPE", "DEMON", "DOUBLER", "PHONE"
+};
+
+static const char* fxDescriptions[FX_COUNT] =
+{
+    "REVERSED VOCAL TEXTURE", "TEMPO-SYNCED VOCAL ECHO", "RHYTHMIC VOCAL REPEATS",
+    "ANALOG TAPE MOVEMENT", "DARK PITCH & HARMONICS", "STEREO DOUBLE TRACK",
+    "TELEPHONE / RADIO FILTER"
+};
+
+static const Colour fxColours[FX_COUNT] =
+{
     Colour (0xffb78aff), Colour (0xff42d9ed), Colour (0xffffb454),
     Colour (0xff54e0ad), Colour (0xffff647c), Colour (0xfff28bd5),
     Colour (0xff8cbcff)
 };
-static const float defaults[FX_COUNT][5] = {
-    { 1.0f, 0.0f, 0.08f, 0.08f, 120.0f },
-    { 0.85f, 0.0f, 0.10f, 0.05f, 120.0f },
-    { 0.90f, 0.0f, 0.05f, 0.05f, 120.0f },
-    { 0.75f, 0.0f, 0.28f, 0.15f, 120.0f },
-    { 1.0f, -12.0f, 0.65f, 0.12f, 120.0f },
-    { 0.85f, 0.0f, 0.08f, 0.05f, 120.0f },
-    { 1.0f, 0.0f, 0.20f, 0.0f, 120.0f }
-};
+
+static const std::array<std::array<float, PARAM_COUNT>, FX_COUNT> defaultValues =
+{{
+    {{ 1.00f, 0.00f, 0.08f, 0.10f, 120.0f }},
+    {{ 0.72f, 0.00f, 0.28f, 0.35f, 120.0f }},
+    {{ 0.70f, 0.00f, 0.08f, 0.25f, 120.0f }},
+    {{ 0.65f, 0.45f, 0.30f, 0.35f, 1.00f }},
+    {{ 0.70f, -12.0f, 0.45f, 0.35f, 4.00f }},
+    {{ 0.60f, 8.0f, 0.08f, 0.70f, 0.35f }},
+    {{ 0.85f, 0.00f, 0.28f, 0.55f, 120.0f }}
+}};
 
 struct Region
 {
-    int start = 0, end = 0, effect = 0;
-    float amount = 1.0f, pitch = 0.0f, drive = 0.0f, bright = 0.0f, bpm = 120.0f;
+    int start = 0;
+    int end = 0;
+    int effect = 0;
+    std::array<float, PARAM_COUNT> p {{ 1.0f, 0.0f, 0.0f, 0.0f, 120.0f }};
+    bool bypass = false;
+};
+
+struct EditState
+{
+    std::vector<Region> regions;
+    std::array<std::array<float, PARAM_COUNT>, FX_COUNT> values = defaultValues;
+    int activeEffect = 0;
+    int selectionStart = 0;
+    int selectionEnd = 0;
+    int selectedLayer = -1;
 };
 
 static float readLinear (const float* data, int size, double position)
@@ -41,7 +75,7 @@ static float readLinear (const float* data, int size, double position)
 
 static float pitchRead (const float* data, int size, int index, double ratio, double window)
 {
-    window = jmax (64.0, window);
+    window = jmax (128.0, window);
     const double phase = std::fmod ((double) index * std::abs (1.0 - ratio), window);
     float value = 0.0f, weightSum = 0.0f;
     for (int grain = 0; grain < 2; ++grain)
@@ -52,208 +86,282 @@ static float pitchRead (const float* data, int size, int index, double ratio, do
         value += readLinear (data, size, index - delay) * weight;
         weightSum += weight;
     }
-    return weightSum > 0.001f ? value / weightSum : data[index];
+    return weightSum > 0.0001f ? value / weightSum : data[jlimit (0, size - 1, index)];
 }
 
-static void processRegion (AudioBuffer<float>& buffer, const Region& r, double sampleRate)
+struct Biquad
+{
+    double b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0;
+    double z1 = 0.0, z2 = 0.0;
+
+    void setLowPass (double sampleRate, double frequency, double q = 0.707)
+    {
+        const double w = MathConstants<double>::twoPi * jlimit (20.0, sampleRate * 0.45, frequency) / sampleRate;
+        const double c = std::cos (w), s = std::sin (w), alpha = s / (2.0 * q);
+        const double a0 = 1.0 + alpha;
+        b0 = ((1.0 - c) * 0.5) / a0; b1 = (1.0 - c) / a0; b2 = b0;
+        a1 = (-2.0 * c) / a0; a2 = (1.0 - alpha) / a0;
+        reset();
+    }
+
+    void setHighPass (double sampleRate, double frequency, double q = 0.707)
+    {
+        const double w = MathConstants<double>::twoPi * jlimit (20.0, sampleRate * 0.45, frequency) / sampleRate;
+        const double c = std::cos (w), s = std::sin (w), alpha = s / (2.0 * q);
+        const double a0 = 1.0 + alpha;
+        b0 = ((1.0 + c) * 0.5) / a0; b1 = -(1.0 + c) / a0; b2 = b0;
+        a1 = (-2.0 * c) / a0; a2 = (1.0 - alpha) / a0;
+        reset();
+    }
+
+    void reset() { z1 = z2 = 0.0; }
+
+    float process (float x)
+    {
+        const double y = b0 * x + z1;
+        z1 = b1 * x - a1 * y + z2;
+        z2 = b2 * x - a2 * y;
+        return (float) y;
+    }
+};
+
+static float safeRms (const std::vector<float>& data)
+{
+    if (data.empty()) return 0.0f;
+    double sum = 0.0;
+    for (auto x : data) sum += (double) x * x;
+    return (float) std::sqrt (sum / data.size() + 1.0e-12);
+}
+
+static float levelMatch (const std::vector<float>& dry, const std::vector<float>& wet)
+{
+    const float a = safeRms (dry), b = safeRms (wet);
+    if (a < 1.0e-5f || b < 1.0e-5f) return 1.0f;
+    return jlimit (0.5f, 2.0f, a / b);
+}
+
+static void processRegion (AudioBuffer<float>& buffer, const Region& region, double sampleRate)
 {
     const int total = buffer.getNumSamples();
-    const int length = r.end - r.start;
-    if (length < 64 || r.start < 0 || r.end > total || sampleRate <= 0.0 || r.effect < 0 || r.effect >= FX_COUNT)
+    const int start = region.start;
+    const int end = region.end;
+    const int length = end - start;
+    if (region.bypass || length < 64 || start < 0 || end > total
+        || sampleRate <= 0.0 || region.effect < 0 || region.effect >= FX_COUNT)
         return;
 
-    const float amount = jlimit (0.0f, 1.0f, r.amount);
-    const float drive = jlimit (0.0f, 1.0f, r.drive);
-    const float bright = jlimit (0.0f, 1.0f, r.bright);
-    const double bpm = jlimit (40.0, 240.0, (double) r.bpm);
-    const int beat = jmax (64, (int) std::round (sampleRate * 60.0 / bpm));
-    const int fadeLength = jmax (32, (int) (sampleRate * 0.008));
-    const int echoLength = jmax (64, jmin (length / 5, (int) (sampleRate * 0.14)));
-    const int echoGap = jmax (64, beat / 4);
+    const int channels = buffer.getNumChannels();
+    const float amount = jlimit (0.0f, 1.0f, region.p[0]);
+    const float pitch = region.p[1];
+    const float drive = jlimit (0.0f, 1.0f, region.p[2]);
+    const float tone = jlimit (0.0f, 1.0f, region.p[3]);
+    const float rate = region.p[4];
 
-    for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
+    std::array<std::vector<float>, 2> dry;
+    std::array<std::vector<float>, 2> wet;
+    for (int ch = 0; ch < channels; ++ch)
     {
-        float* destination = buffer.getWritePointer (channel);
-        std::vector<float> dry (destination + r.start, destination + r.end);
-        std::vector<float> wet (dry);
-        const float* input = dry.data();
+        const float* src = buffer.getReadPointer (ch) + start;
+        dry[(size_t) ch].assign (src, src + length);
+        wet[(size_t) ch] = dry[(size_t) ch];
+    }
 
-        float hpState = 0.0f, lpState = 0.0f, tapeLow = 0.0f, brightLow = 0.0f;
-        const float hpCoefficient = (float) std::exp (-MathConstants<double>::twoPi * 280.0 / sampleRate);
-        const float phoneCutoff = 2600.0f + bright * 1500.0f;
-        const float lpCoefficient = (float) std::exp (-MathConstants<double>::twoPi * phoneCutoff / sampleRate);
-        const float tapeLpCoefficient = (float) std::exp (-MathConstants<double>::twoPi * 8500.0 / sampleRate);
-        double wowPhase = 0.0;
+    const double semitoneRatio = std::pow (2.0, (double) pitch / 12.0);
+    const int beatSamples = jmax (64, (int) std::round (sampleRate * 60.0 / jlimit (40.0, 240.0, (double) rate)));
+    const int fadeSamples = jlimit (32, jmax (32, length / 3), (int) std::round (sampleRate * 0.006));
 
-        const int divisions = amount < 0.25f ? 2 : amount < 0.50f ? 4 : amount < 0.75f ? 8 : 16;
-        const int stutterSlice = jmax (48, beat / divisions);
+    for (int ch = 0; ch < channels; ++ch)
+    {
+        const auto& input = dry[(size_t) ch];
+        auto& output = wet[(size_t) ch];
+        const float* in = input.data();
+
+        Biquad phoneHp1, phoneHp2, phoneLp1, phoneLp2, tapeLp;
+        phoneHp1.setHighPass (sampleRate, 300.0 * std::pow (2.0, pitch / 12.0));
+        phoneHp2.setHighPass (sampleRate, 300.0 * std::pow (2.0, pitch / 12.0));
+        phoneLp1.setLowPass (sampleRate, 3400.0 * (0.75 + tone * 0.55));
+        phoneLp2.setLowPass (sampleRate, 3400.0 * (0.75 + tone * 0.55));
+        tapeLp.setLowPass (sampleRate, 12000.0 - tone * 6500.0);
+
+        double phase = 0.0;
+        const int divisions = amount < 0.25f ? 1 : amount < 0.50f ? 2 : amount < 0.78f ? 4 : 8;
+        const int slice = jmax (96, beatSamples / divisions);
 
         for (int i = 0; i < length; ++i)
         {
-            const float original = input[i];
-            float y = original;
+            const float original = in[i];
+            float processed = original;
 
-            switch (r.effect)
+            switch (region.effect)
             {
                 case 0: // REVERSE
-                    y = original + amount * (input[length - 1 - i] - original);
-                    break;
-
-                case 1: // THROW: echo is deliberately confined to the selected region.
-                    y = original;
-                    break;
-
-                case 2: // STUTTER: repeat a short, tempo-locked slice across each beat.
                 {
-                    const int beatStart = (i / beat) * beat;
+                    const double speed = jlimit (0.5, 2.0, semitoneRatio);
+                    const int reverseIndex = jlimit (0, length - 1, length - 1 - (int) std::round (i * speed));
+                    processed = in[reverseIndex];
+                    break;
+                }
+
+                case 1: // THROW: the selected audio remains intact; echoes are rendered after the selection.
+                    processed = original;
+                    break;
+
+                case 2: // STUTTER: tempo-locked repeats, with a short crossfade at each slice boundary.
+                {
+                    const int beatStart = (i / beatSamples) * beatSamples;
                     const int inBeat = i - beatStart;
-                    const int inSlice = inBeat % stutterSlice;
-                    const int sourceIndex = jmin (length - 1, beatStart + inSlice);
-                    const int edge = jmin (96, jmax (12, stutterSlice / 4));
-                    float repeated = input[sourceIndex];
+                    const int inSlice = inBeat % slice;
+                    const int sourceOffset = jlimit (0, length - 1, beatStart + (int) std::floor (inSlice * jlimit (0.5, 2.0, semitoneRatio)));
+                    float repeated = in[sourceOffset];
+                    const int edge = jmin (jmax (12, (int) (sampleRate * 0.004)), slice / 3);
                     if (inSlice < edge && beatStart > 0)
                     {
-                        const float t = (float) inSlice / (float) edge;
-                        const float oldTail = input[jmax (0, beatStart - edge + inSlice)];
-                        repeated = oldTail * (1.0f - t) + repeated * t;
+                        const float blend = (float) inSlice / (float) jmax (1, edge);
+                        const int tailIndex = jlimit (0, length - 1, beatStart - edge + inSlice);
+                        repeated = in[tailIndex] * (1.0f - blend) + repeated * blend;
                     }
-                    y = original + amount * (repeated - original);
+                    processed = original + amount * (repeated - original);
                     break;
                 }
 
-                case 3: // TAPE: subtle, controllable wow/flutter with level-matched tape colour.
+                case 3: // TAPE: amount controls modulation depth and the wet/dry blend.
                 {
-                    // Modulation is expressed in seconds, then converted to samples.
-                    // Amount zero is effectively dry; increasing Amount deepens the drift.
-                    // Bipolar time modulation: the read head moves both ahead and
-                    // behind the dry position, avoiding the one-sided drift of the
-                    // previous implementation. Amount now controls an audible range
-                    // of wow/flutter as well as the tape blend.
-                    const double wowDepth = amount * 0.0020;       // up to 2 ms
-                    const double flutterDepth = amount * 0.00012;  // up to 0.12 ms
-                    const double wow = std::sin (wowPhase) * wowDepth;
-                    const double flutter = std::sin (wowPhase * 11.3) * flutterDepth;
-                    const double readPosition = jlimit (0.0, (double) length - 1.001,
-                                                        (double) i + (wow + flutter) * sampleRate);
-                    const float modulated = readLinear (input, length, readPosition);
-                    tapeLow = tapeLpCoefficient * tapeLow + (1.0f - tapeLpCoefficient) * modulated;
-
-                    const float saturationDrive = 1.0f + amount * 2.0f + drive * 2.5f;
-                    const float saturated = std::tanh (tapeLow * saturationDrive);
-                    const float saturationMix = amount * 0.30f;
-                    const float tapeTone = tapeLow * (1.0f - saturationMix) + saturated * saturationMix;
-                    const float wetMix = amount * (0.28f + drive * 0.12f);
-                    y = original * (1.0f - wetMix) + tapeTone * wetMix;
-
-                    wowPhase += MathConstants<double>::twoPi * (0.35 + amount * 0.55) / sampleRate;
+                    const double wowDepth = amount * (0.00035 + tone * 0.0028);
+                    const double flutterDepth = amount * (0.00002 + drive * 0.00022);
+                    const double wowRate = 0.25 + jlimit (0.1f, 8.0f, rate) * 0.22;
+                    const double mod = std::sin (phase) * wowDepth
+                                     + std::sin (phase * 13.7) * flutterDepth;
+                    const double readPos = jlimit (0.0, (double) length - 1.001,
+                                                   (double) i + mod * sampleRate);
+                    const float modulated = readLinear (in, length, readPos);
+                    const float filtered = tapeLp.process (modulated);
+                    const float satDrive = 1.0f + drive * 5.0f + amount * 1.5f;
+                    const float norm = std::tanh (satDrive);
+                    const float saturated = norm > 0.0001f ? std::tanh (filtered * satDrive) / norm : filtered;
+                    processed = original * (1.0f - amount) + saturated * amount;
+                    phase += MathConstants<double>::twoPi * wowRate / sampleRate;
                     break;
                 }
 
-                case 4: // DEMON: pitch movement plus aggressive harmonic texture.
+                case 4: // DEMON: pitched voice, sub layer and controlled harmonic edge.
                 {
-                    const double semitones = jlimit (-24.0, 12.0, (double) r.pitch);
-                    const double ratio = std::pow (2.0, semitones / 12.0);
-                    const float pitched = pitchRead (input, length, i, ratio, sampleRate * 0.085);
-                    const float crushed = std::tanh (pitched * (2.0f + amount * 10.0f + drive * 16.0f));
-                    const float sub = pitchRead (input, length, i, 0.5, sampleRate * 0.11);
-                    y = pitched * (1.0f - amount * 0.28f) + crushed * (amount * 0.48f)
-                      + sub * (amount * 0.20f);
+                    const float pitched = pitchRead (in, length, i, semitoneRatio, sampleRate * 0.075);
+                    const float sub = pitchRead (in, length, i, 0.5, sampleRate * 0.095);
+                    const float satDrive = 1.0f + drive * 9.0f + amount * 3.0f;
+                    const float norm = std::tanh (satDrive);
+                    const float saturated = std::tanh (pitched * satDrive) / jmax (0.001f, norm);
+                    const float darkSub = sub * (0.18f + tone * 0.22f);
+                    processed = original * (1.0f - amount)
+                              + (pitched * 0.62f + saturated * (0.20f + drive * 0.12f) + darkSub) * amount;
                     break;
                 }
 
-                case 5: // DOUBLER: dry centre with offset, pitch-spread stereo voices.
+                case 5: // DOUBLER: opposite-channel delayed voice creates stereo width.
                 {
-                    const int delay = (int) (sampleRate * (channel == 0 ? 0.021 : 0.031));
-                    const double ratio = channel == 0 ? 1.006 : 0.994;
-                    const float doubled = pitchRead (input, length, jmax (0, i - delay),
-                                                     ratio, sampleRate * 0.065);
-                    // Keep the dry/wet sum bounded instead of adding two near-full
-                    // level voices, which was causing large peaks at high Amount.
-                    const float wetMix = amount * 0.32f;
-                    y = original * (1.0f - wetMix) + doubled * wetMix;
+                    const int other = channels > 1 ? 1 - ch : ch;
+                    const auto& otherInput = dry[(size_t) other];
+                    const double delayMs = ch == 0 ? 0.019 : 0.027;
+                    const double detune = std::pow (2.0, (pitch * 0.01) / 12.0);
+                    const double wobble = std::sin (MathConstants<double>::twoPi * rate * i / sampleRate) * 0.0012;
+                    const double readPos = (double) i - delayMs * sampleRate + wobble * sampleRate;
+                    const float doubleVoice = readLinear (otherInput.data(), length, readPos * detune);
+                    const float width = 0.20f + tone * 0.42f;
+                    processed = original * (1.0f - amount * 0.42f)
+                              + doubleVoice * amount * width;
+                    if (drive > 0.001f)
+                        processed = std::tanh (processed * (1.0f + drive * 1.5f)) / std::tanh (1.0f + drive * 1.5f);
                     break;
                 }
 
-                case 6: // PHONE: narrow band-pass, hard vocal compression and telephone colour.
+                case 6: // PHONE: steep band-pass, presence and level-matched saturation.
                 {
-                    hpState = hpCoefficient * hpState + (1.0f - hpCoefficient) * original;
-                    const float highPassed = original - hpState;
-                    lpState = lpCoefficient * lpState + (1.0f - lpCoefficient) * highPassed;
-                    const float compressed = std::tanh (lpState * (2.2f + drive * 8.0f));
-                    const float telephone = compressed;
-                    y = original + amount * (telephone - original);
+                    float band = phoneHp2.process (phoneHp1.process (original));
+                    band = phoneLp2.process (phoneLp1.process (band));
+                    const float satDrive = 1.0f + drive * 5.0f;
+                    const float saturated = std::tanh (band * satDrive) / jmax (0.001f, std::tanh (satDrive));
+                    const float presence = saturated + (saturated - phoneLp1.process (saturated)) * (0.12f + tone * 0.25f);
+                    processed = original * (1.0f - amount) + presence * amount;
                     break;
                 }
 
                 default: break;
             }
 
-            if (drive > 0.0001f && r.effect != 3 && r.effect != 4 && r.effect != 6)
+            if (region.effect != 3 && region.effect != 4 && region.effect != 5 && region.effect != 6 && drive > 0.0001f)
             {
-                const float saturated = std::tanh (y * (1.0f + drive * 8.0f));
-                y += drive * 0.75f * (saturated - y);
+                const float d = 1.0f + drive * 3.0f;
+                const float saturated = std::tanh (processed * d) / jmax (0.001f, std::tanh (d));
+                processed = processed * (1.0f - drive * 0.35f) + saturated * drive * 0.35f;
             }
 
-            if (bright > 0.0001f && r.effect != 6)
-            {
-                brightLow += 0.18f * (y - brightLow);
-                y += (y - brightLow) * bright * 1.35f;
-            }
+            if (region.effect == 0 || region.effect == 1 || region.effect == 2)
+                processed += (processed - original) * tone * 0.12f;
 
-            const float fadeIn = jmin (1.0f, (float) i / (float) fadeLength);
-            const float fadeOut = jmin (1.0f, (float) (length - 1 - i) / (float) fadeLength);
-            const float edgeFade = jmin (fadeIn, fadeOut);
-            wet[(size_t) i] = original + edgeFade * (y - original);
+            const float fadeIn = jmin (1.0f, (float) i / (float) fadeSamples);
+            const float fadeOut = jmin (1.0f, (float) (length - 1 - i) / (float) fadeSamples);
+            const float edge = jmin (fadeIn, fadeOut);
+            output[(size_t) i] = original + edge * (processed - original);
         }
+    }
 
-        // THROW repeats only inside the selected region. Nothing outside the selection is touched.
-        if (r.effect == 1 && amount > 0.001f && length > echoLength * 2)
+    // Loudness compensation is applied only to the wet section and is bounded.
+    if (region.effect == 4 || region.effect == 6)
+    {
+        for (int ch = 0; ch < channels; ++ch)
         {
-            const int firstEcho = length * 2 / 3;
-            const int sourceStart = jmax (0, firstEcho - echoLength);
-            float echoGain = 0.78f * amount;
-            for (int repeat = 0; repeat < 5; ++repeat)
+            const float compensation = levelMatch (dry[(size_t) ch], wet[(size_t) ch]);
+            for (auto& sample : wet[(size_t) ch]) sample *= compensation;
+        }
+    }
+
+    for (int ch = 0; ch < channels; ++ch)
+        buffer.copyFrom (ch, start, wet[(size_t) ch].data(), length);
+
+    // THROW tail: repeat the final part of the selected phrase after the selection.
+    if (region.effect == 1 && amount > 0.001f)
+    {
+        const int tailSourceLength = jmin (length, (int) (sampleRate * (0.12 + tone * 0.28)));
+        const int echoGap = jmax (96, (int) std::round (beatSamples * 0.5));
+        const int tailEnd = jmin (total, end + (int) (sampleRate * 2.0));
+        const int tailSource = end - tailSourceLength;
+        float gain = 0.62f * amount;
+        for (int repeat = 0; repeat < 6; ++repeat)
+        {
+            const int echoStart = end + repeat * echoGap;
+            if (echoStart >= tailEnd) break;
+            const int count = jmin (tailSourceLength, tailEnd - echoStart);
+            for (int ch = 0; ch < channels; ++ch)
             {
-                const int echoStart = firstEcho + repeat * echoGap;
-                if (echoStart >= length) break;
-                const int available = jmin (echoLength, length - echoStart);
-                for (int i = 0; i < available; ++i)
+                float* dst = buffer.getWritePointer (ch);
+                const float* src = buffer.getReadPointer (ch);
+                Biquad lowPass;
+                lowPass.setLowPass (sampleRate, 8500.0 - tone * 4200.0);
+                for (int i = 0; i < count; ++i)
                 {
-                    const float fade = 1.0f - (float) i / (float) jmax (1, available);
-                    wet[(size_t) (echoStart + i)] += dry[(size_t) (sourceStart + i)] * echoGain * fade;
+                    const float fade = 1.0f - (float) i / (float) jmax (1, count);
+                    const float echo = lowPass.process (src[tailSource + i]);
+                    dst[echoStart + i] += echo * gain * fade;
                 }
-                echoGain *= 0.55f;
             }
+            gain *= 0.52f;
         }
-
-        // Measure the true peak and apply transparent region-wide gain reduction
-        // only when needed. This preserves the waveform shape and avoids flattening
-        // every loud transient with a per-sample waveshaper.
-        float regionPeak = 0.0f;
-        for (const auto sample : wet)
-            regionPeak = jmax (regionPeak, std::abs (sample));
-
-        constexpr float peakCeiling = 0.95f;
-        if (regionPeak > peakCeiling)
-        {
-            const float safetyGain = peakCeiling / regionPeak;
-            for (auto& sample : wet)
-                sample *= safetyGain;
-        }
-
-        std::copy (wet.begin(), wet.end(), destination + r.start);
     }
 }
+} // namespace
 
 struct KesitProcessor : AudioProcessor
 {
-    KesitProcessor() : AudioProcessor (BusesProperties().withInput ("Input", AudioChannelSet::stereo())
-                                                        .withOutput ("Output", AudioChannelSet::stereo())) {}
+    KesitProcessor()
+        : AudioProcessor (BusesProperties().withInput ("Input", AudioChannelSet::stereo())
+                                           .withOutput ("Output", AudioChannelSet::stereo()))
+    {
+        edit.values = defaultValues;
+    }
 
     AudioBuffer<float> source, rendered, capture;
-    std::vector<Region> regions;
-    std::vector<std::vector<Region>> undoStack, redoStack;
-    SpinLock audioLock;
+    EditState edit;
+    std::vector<EditState> undoStack, redoStack;
+    SpinLock audioLock, captureLock;
     double hostRate = 44100.0, sourceRate = 44100.0, playPosition = 0.0;
     std::atomic<bool> isRecording { false }, isPlaying { false };
     std::atomic<int> capturedSamples { 0 };
@@ -262,77 +370,257 @@ struct KesitProcessor : AudioProcessor
     {
         hostRate = rate;
         isRecording = false;
-        capture.setSize (2, (int) (rate * 60.0));
+        const int capacity = jmax (rate > 0.0 ? (int) (rate * 600.0) : 44100 * 60, 44100);
+        capture.setSize (2, capacity);
+        capturedSamples = 0;
     }
+
     void releaseResources() override {}
+
     bool isBusesLayoutSupported (const BusesLayout& layout) const override
     {
         return layout.getMainInputChannelSet() == AudioChannelSet::stereo()
             && layout.getMainOutputChannelSet() == AudioChannelSet::stereo();
     }
+
     void processBlock (AudioBuffer<float>& audio, MidiBuffer&) override
     {
+        ScopedNoDenormals noDenormals;
         const int count = audio.getNumSamples();
-        if (isRecording)
+
+        if (isRecording.load())
         {
-            const int offset = capturedSamples.load();
-            const int copyCount = jmin (count, capture.getNumSamples() - offset);
-            if (copyCount > 0)
+            const SpinLock::ScopedTryLockType captureGuard (captureLock);
+            if (captureGuard.isLocked())
             {
-                for (int ch = 0; ch < jmin (2, audio.getNumChannels()); ++ch)
-                    capture.copyFrom (ch, offset, audio, ch, 0, copyCount);
-                capturedSamples = offset + copyCount;
+                const int offset = capturedSamples.load();
+                const int copyCount = jmin (count, capture.getNumSamples() - offset);
+                if (copyCount > 0)
+                {
+                    for (int ch = 0; ch < 2; ++ch)
+                        capture.copyFrom (ch, offset, audio, jmin (ch, audio.getNumChannels() - 1), 0, copyCount);
+                    capturedSamples.store (offset + copyCount);
+                }
+                else isRecording.store (false);
             }
         }
-        if (! isPlaying) return;
+
+        if (! isPlaying.load())
+            return;
+
         const SpinLock::ScopedTryLockType lock (audioLock);
-        if (! lock.isLocked()) return;
+        if (! lock.isLocked())
+            return;
+
         audio.clear();
-        for (int i = 0; i < count; ++i, playPosition += sourceRate / hostRate)
+        for (int i = 0; i < count; ++i, playPosition += sourceRate / jmax (1.0, hostRate))
         {
             if (playPosition >= rendered.getNumSamples() - 1)
             {
-                isPlaying = false;
+                isPlaying.store (false);
                 break;
             }
             for (int ch = 0; ch < jmin (2, audio.getNumChannels()); ++ch)
                 audio.setSample (ch, i, readLinear (rendered.getReadPointer (ch), rendered.getNumSamples(), playPosition));
         }
     }
+
+    bool isBusesLayoutSupported (const BusesLayout& layout) const override
+    {
+        return layout.getMainInputChannelSet() == AudioChannelSet::stereo()
+            && layout.getMainOutputChannelSet() == AudioChannelSet::stereo();
+    }
+
+    EditState snapshot() const { return edit; }
+
     void rememberUndo()
     {
-        undoStack.push_back (regions);
-        if (undoStack.size() > 40) undoStack.erase (undoStack.begin());
+        undoStack.push_back (snapshot());
+        if (undoStack.size() > 50) undoStack.erase (undoStack.begin());
         redoStack.clear();
     }
+
+    void restore (const EditState& state)
+    {
+        edit = state;
+        edit.activeEffect = jlimit (0, FX_COUNT - 1, edit.activeEffect);
+        edit.selectionStart = jlimit (0, source.getNumSamples(), edit.selectionStart);
+        edit.selectionEnd = jlimit (edit.selectionStart, source.getNumSamples(), edit.selectionEnd);
+        if (edit.selectedLayer >= (int) edit.regions.size()) edit.selectedLayer = (int) edit.regions.size() - 1;
+        render();
+    }
+
     void undo()
     {
         if (undoStack.empty()) return;
-        redoStack.push_back (regions);
-        regions = undoStack.back(); undoStack.pop_back(); render();
+        redoStack.push_back (snapshot());
+        const auto previous = undoStack.back();
+        undoStack.pop_back();
+        restore (previous);
     }
+
     void redo()
     {
         if (redoStack.empty()) return;
-        undoStack.push_back (regions);
-        regions = redoStack.back(); redoStack.pop_back(); render();
+        undoStack.push_back (snapshot());
+        const auto next = redoStack.back();
+        redoStack.pop_back();
+        restore (next);
     }
+
+    void applyEffect()
+    {
+        if (source.getNumSamples() == 0 || edit.selectionEnd - edit.selectionStart < 64)
+            return;
+        rememberUndo();
+        Region region;
+        region.start = edit.selectionStart;
+        region.end = edit.selectionEnd;
+        region.effect = edit.activeEffect;
+        region.p = edit.values[(size_t) edit.activeEffect];
+        edit.regions.push_back (region);
+        edit.selectedLayer = (int) edit.regions.size() - 1;
+        render();
+    }
+
+    void toggleSelectedLayer()
+    {
+        if (edit.selectedLayer < 0 || edit.selectedLayer >= (int) edit.regions.size()) return;
+        rememberUndo();
+        edit.regions[(size_t) edit.selectedLayer].bypass = ! edit.regions[(size_t) edit.selectedLayer].bypass;
+        render();
+    }
+
+    void removeSelectedLayer()
+    {
+        if (edit.selectedLayer < 0 || edit.selectedLayer >= (int) edit.regions.size()) return;
+        rememberUndo();
+        edit.regions.erase (edit.regions.begin() + edit.selectedLayer);
+        edit.selectedLayer = edit.regions.empty() ? -1 : jmin (edit.selectedLayer, (int) edit.regions.size() - 1);
+        render();
+    }
+
+    void clearLayers()
+    {
+        if (edit.regions.empty()) return;
+        rememberUndo();
+        edit.regions.clear();
+        edit.selectedLayer = -1;
+        render();
+    }
+
     void render()
     {
         AudioBuffer<float> temp;
         temp.makeCopyOf (source);
-        for (const auto& region : regions) processRegion (temp, region, sourceRate);
+        for (const auto& region : edit.regions)
+            processRegion (temp, region, sourceRate);
+
+        // Linked stereo peak safety: preserve stereo balance and only attenuate if the
+        // complete render exceeds the safety ceiling. This is not advertised as a limiter.
+        float peak = 0.0f;
+        for (int ch = 0; ch < temp.getNumChannels(); ++ch)
+            if (temp.getNumSamples() > 0)
+                peak = jmax (peak, temp.getMagnitude (ch, 0, temp.getNumSamples()));
+        if (peak > 0.985f)
+        {
+            const float gain = 0.985f / peak;
+            temp.applyGain (gain);
+        }
+
         const SpinLock::ScopedLockType lock (audioLock);
         std::swap (rendered, temp);
     }
+
     void setSource (AudioBuffer<float>&& audio, double rate)
     {
-        isPlaying = false;
+        isPlaying.store (false);
         source = std::move (audio);
-        sourceRate = rate;
-        regions.clear(); undoStack.clear(); redoStack.clear();
+        sourceRate = rate > 0.0 ? rate : 44100.0;
+        edit.regions.clear();
+        edit.selectionStart = edit.selectionEnd = 0;
+        edit.selectedLayer = -1;
+        undoStack.clear();
+        redoStack.clear();
         render();
     }
+
+    void getStateInformation (MemoryBlock& destData) override
+    {
+        MemoryOutputStream out (destData, false);
+        out.writeInt (STATE_MAGIC);
+        out.writeInt (STATE_VERSION);
+        out.writeDouble (sourceRate);
+        out.writeInt (source.getNumSamples());
+        out.writeInt (source.getNumChannels());
+        for (int ch = 0; ch < source.getNumChannels(); ++ch)
+            for (int i = 0; i < source.getNumSamples(); ++i)
+                out.writeFloat (source.getSample (ch, i));
+
+        out.writeInt (edit.activeEffect);
+        out.writeInt (edit.selectionStart);
+        out.writeInt (edit.selectionEnd);
+        out.writeInt (edit.selectedLayer);
+        for (const auto& fx : edit.values)
+            for (auto value : fx) out.writeFloat (value);
+
+        out.writeInt ((int) edit.regions.size());
+        for (const auto& r : edit.regions)
+        {
+            out.writeInt (r.start); out.writeInt (r.end); out.writeInt (r.effect);
+            for (auto value : r.p) out.writeFloat (value);
+            out.writeBool (r.bypass);
+        }
+    }
+
+    void setStateInformation (const void* data, int size) override
+    {
+        if (data == nullptr || size < 24) return;
+        MemoryInputStream in (data, (size_t) size, false);
+        if (in.readInt() != STATE_MAGIC) return;
+        const int version = in.readInt();
+        if (version < 1 || version > STATE_VERSION) return;
+        const double rate = in.readDouble();
+        const int samples = in.readInt();
+        const int channels = in.readInt();
+        if (samples < 0 || samples > 44100 * 60 * 10 || channels < 1 || channels > 2) return;
+
+        AudioBuffer<float> restored (channels, samples);
+        for (int ch = 0; ch < channels; ++ch)
+            for (int i = 0; i < samples; ++i)
+                restored.setSample (ch, i, in.readFloat());
+
+        EditState next;
+        next.values = defaultValues;
+        next.activeEffect = jlimit (0, FX_COUNT - 1, in.readInt());
+        next.selectionStart = in.readInt();
+        next.selectionEnd = in.readInt();
+        next.selectedLayer = in.readInt();
+        for (auto& fx : next.values)
+            for (auto& value : fx) value = in.readFloat();
+
+        const int regionCount = jlimit (0, 10000, in.readInt());
+        next.regions.reserve ((size_t) regionCount);
+        for (int i = 0; i < regionCount; ++i)
+        {
+            Region r;
+            r.start = in.readInt(); r.end = in.readInt(); r.effect = in.readInt();
+            for (auto& value : r.p) value = in.readFloat();
+            r.bypass = in.readBool();
+            if (r.start >= 0 && r.end > r.start && r.end <= samples && r.effect >= 0 && r.effect < FX_COUNT)
+                next.regions.push_back (r);
+        }
+
+        source = std::move (restored);
+        sourceRate = rate > 0.0 ? rate : 44100.0;
+        edit = std::move (next);
+        edit.selectionStart = jlimit (0, samples, edit.selectionStart);
+        edit.selectionEnd = jlimit (edit.selectionStart, samples, edit.selectionEnd);
+        edit.selectedLayer = edit.regions.empty() ? -1 : jlimit (-1, (int) edit.regions.size() - 1, edit.selectedLayer);
+        undoStack.clear(); redoStack.clear();
+        render();
+    }
+
     AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
     const String getName() const override { return "KESIT"; }
@@ -344,38 +632,66 @@ struct KesitProcessor : AudioProcessor
     void setCurrentProgram (int) override {}
     const String getProgramName (int) override { return {}; }
     void changeProgramName (int, const String&) override {}
-    void getStateInformation (MemoryBlock&) override {}
-    void setStateInformation (const void*, int) override {}
 };
 
 struct KesitLookAndFeel : LookAndFeel_V4
 {
     Colour accent = fxColours[0];
+
     void drawRotarySlider (Graphics& g, int x, int y, int w, int h, float position,
                            float startAngle, float endAngle, Slider&) override
     {
-        const float d = (float) jmin (w, h) - 20.0f;
+        const float d = (float) jmin (w, h) - 24.0f;
         const float radius = d * 0.5f, cx = x + w * 0.5f, cy = y + h * 0.5f;
         const float angle = startAngle + position * (endAngle - startAngle);
-        g.setColour (Colour (0xff0a0e17)); g.fillEllipse (cx - radius, cy - radius, d, d);
-        g.setColour (Colour (0xff303b50)); g.drawEllipse (cx - radius + 1, cy - radius + 1, d - 2, d - 2, 1.5f);
-        Path ring; ring.addCentredArc (cx, cy, radius - 5, radius - 5, 0, startAngle, endAngle, true);
-        g.setColour (Colour (0xff273247)); g.strokePath (ring, PathStrokeType (4.0f, PathStrokeType::curved, PathStrokeType::rounded));
-        Path active; active.addCentredArc (cx, cy, radius - 5, radius - 5, 0, startAngle, angle, true);
-        g.setColour (accent); g.strokePath (active, PathStrokeType (4.0f, PathStrokeType::curved, PathStrokeType::rounded));
-        const float px = cx + std::sin (angle) * radius * 0.58f;
-        const float py = cy - std::cos (angle) * radius * 0.58f;
-        g.setColour (Colours::white); g.drawLine (cx, cy, px, py, 2.2f);
-        g.setColour (accent); g.fillEllipse (cx - 3, cy - 3, 6, 6);
+
+        g.setColour (Colour (0x55000000));
+        g.fillEllipse (cx - radius + 2.0f, cy - radius + 5.0f, d, d);
+        g.setGradientFill (ColourGradient (Colour (0xff202a3b), cx, cy - radius,
+                                            Colour (0xff080d16), cx, cy + radius, false));
+        g.fillEllipse (cx - radius, cy - radius, d, d);
+        g.setColour (Colour (0xff344158));
+        g.drawEllipse (cx - radius + 1.0f, cy - radius + 1.0f, d - 2.0f, d - 2.0f, 1.2f);
+
+        Path track;
+        track.addCentredArc (cx, cy, radius - 6.0f, radius - 6.0f, 0.0f, startAngle, endAngle, true);
+        g.setColour (Colour (0xff303c51));
+        g.strokePath (track, PathStrokeType (5.0f, PathStrokeType::curved, PathStrokeType::rounded));
+
+        Path active;
+        active.addCentredArc (cx, cy, radius - 6.0f, radius - 6.0f, 0.0f, startAngle, angle, true);
+        g.setColour (accent.withAlpha (0.18f));
+        g.strokePath (active, PathStrokeType (9.0f, PathStrokeType::curved, PathStrokeType::rounded));
+        g.setColour (accent);
+        g.strokePath (active, PathStrokeType (4.0f, PathStrokeType::curved, PathStrokeType::rounded));
+
+        const float px = cx + std::sin (angle) * radius * 0.62f;
+        const float py = cy - std::cos (angle) * radius * 0.62f;
+        g.setColour (accent.withAlpha (0.22f));
+        g.drawLine (cx, cy, px, py, 6.0f);
+        g.setColour (Colours::white.withAlpha (0.95f));
+        g.drawLine (cx, cy, px, py, 2.0f);
+        g.setColour (accent);
+        g.fillEllipse (cx - 3.5f, cy - 3.5f, 7.0f, 7.0f);
     }
+
     void drawButtonBackground (Graphics& g, Button& b, const Colour&, bool hover, bool down) override
     {
-        auto bounds = b.getLocalBounds().toFloat().reduced (1.0f);
-        Colour fill = b.getToggleState() ? accent.withAlpha (0.20f) : Colour (0xff151d2b);
-        if (down) fill = fill.brighter (0.15f); else if (hover) fill = fill.brighter (0.07f);
-        g.setColour (fill); g.fillRoundedRectangle (bounds, 9.0f);
-        g.setColour (b.getToggleState() ? accent : Colour (0xff303b50));
-        g.drawRoundedRectangle (bounds, 9.0f, b.getToggleState() ? 1.7f : 1.0f);
+        auto r = b.getLocalBounds().toFloat().reduced (1.0f);
+        const bool active = b.getToggleState();
+        Colour fill = active ? accent.withAlpha (0.18f) : Colour (0xff111a29);
+        if (hover) fill = fill.brighter (0.08f);
+        if (down) fill = fill.brighter (0.16f);
+        g.setGradientFill (ColourGradient (fill.brighter (0.035f), r.getX(), r.getY(),
+                                           fill.darker (0.08f), r.getX(), r.getBottom(), false));
+        g.fillRoundedRectangle (r, 10.0f);
+        g.setColour (active ? accent : Colour (0xff2b394f));
+        g.drawRoundedRectangle (r, 10.0f, active ? 1.6f : 1.0f);
+    }
+
+    Font uiFont (float size, bool bold = false) const
+    {
+        return Font ("Bahnschrift", size, bold ? Font::bold : Font::plain);
     }
 };
 
@@ -383,115 +699,109 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer
 {
     KesitProcessor& processor;
     KesitLookAndFeel look;
-    TextButton record, open { "OPEN WAV" }, preview { "PREVIEW" }, undo { "UNDO" }, redo { "REDO" },
-              exportWav { "EXPORT WAV" }, dragToDaw { "DRAG TO DAW" };
+
+    TextButton record { "●  RECORD" }, open { "OPEN AUDIO" }, preview { "PREVIEW" },
+        apply { "APPLY EFFECT" }, undo { "UNDO" }, redo { "REDO" },
+        bypass { "BYPASS LAYER" }, remove { "REMOVE" }, exportWav { "EXPORT WAV" },
+        dragToDaw { "DRAG TO DAW" }, clearAll { "CLEAR LAYERS" };
+
     TextButton effects[FX_COUNT];
-    Slider knobs[5];
-    Label labels[5];
-    float values[FX_COUNT][5] {};
-    const char* parameterNames[5] = { "AMOUNT", "PITCH", "DRIVE", "BRIGHT", "BPM" };
+    Slider knobs[PARAM_COUNT];
+    Label labels[PARAM_COUNT];
+    Label status;
     std::unique_ptr<FileChooser> chooser;
-    Rectangle<int> waveform { 24, 112, 932, 230 };
-    int selectionStart = 0, selectionEnd = 0, activeEffect = 0, activeRegionIndex = -1;
+    Rectangle<int> waveform { 24, 112, 1052, 270 };
+    bool draggingSelection = false;
+
+    const char* paramLabels[FX_COUNT][PARAM_COUNT] =
+    {
+        { "MIX", "SPEED", "DRIVE", "TONE", "BPM" },
+        { "AMOUNT", "PITCH", "FEEDBACK", "TONE", "BPM" },
+        { "INTENSITY", "PITCH", "DRIVE", "GATE", "BPM" },
+        { "AMOUNT", "WOW", "SATURATION", "TONE", "RATE" },
+        { "AMOUNT", "PITCH", "DRIVE", "FORMANT", "RATE" },
+        { "AMOUNT", "DETUNE", "DRIVE", "WIDTH", "RATE" },
+        { "AMOUNT", "CENTER", "DRIVE", "BANDWIDTH", "BPM" }
+    };
 
     KesitEditor (KesitProcessor& p) : AudioProcessorEditor (p), processor (p)
     {
         setLookAndFeel (&look);
         setResizable (true, true);
-        setResizeLimits (760, 560, 1400, 1000);
-        setSize (860, 632);
+        setResizeLimits (900, 680, 1600, 1100);
+        setSize (1100, 800);
+
         for (int fx = 0; fx < FX_COUNT; ++fx)
         {
-            for (int k = 0; k < 5; ++k) values[fx][k] = defaults[fx][k];
             effects[fx].setButtonText (fxNames[fx]);
-            effects[fx].setClickingTogglesState (true);
             effects[fx].setLookAndFeel (&look);
             effects[fx].setColour (TextButton::textColourOffId, Colours::white);
             effects[fx].setColour (TextButton::textColourOnId, Colours::white);
+            effects[fx].setTooltip (fxDescriptions[fx]);
             addAndMakeVisible (effects[fx]);
             effects[fx].onClick = [this, fx]
             {
-                saveValues(); activeEffect = fx;
-                // Selecting another effect starts a new layer on the current
-                // selection. Knob changes then edit only that newest layer.
-                activeRegionIndex = -1;
-                for (int i = 0; i < FX_COUNT; ++i) effects[i].setToggleState (i == fx, dontSendNotification);
-                loadValues(); look.accent = fxColours[fx]; updateColours(); updateLiveEffect(); repaint();
+                processor.edit.activeEffect = fx;
+                look.accent = fxColours[fx];
+                syncControls();
+                repaint();
             };
         }
-        for (int k = 0; k < 5; ++k)
-        {
-            knobs[k].setRange (k == 1 ? -24.0 : k == 4 ? 40.0 : 0.0,
-                               k == 1 ? 12.0 : k == 4 ? 240.0 : 1.0,
-                               k == 1 || k == 4 ? 1.0 : 0.01);
-            knobs[k].setSliderStyle (Slider::RotaryHorizontalVerticalDrag);
-            knobs[k].setTextBoxStyle (Slider::TextBoxBelow, false, 76, 22);
-            knobs[k].setLookAndFeel (&look);
-            knobs[k].setColour (Slider::textBoxTextColourId, Colours::white);
-            knobs[k].setColour (Slider::textBoxBackgroundColourId, Colour (0xff0b111c));
-            knobs[k].setColour (Slider::textBoxOutlineColourId, Colour (0xff344057));
-            labels[k].setText (parameterNames[k], dontSendNotification);
-            labels[k].setJustificationType (Justification::centred);
-            labels[k].setColour (Label::textColourId, Colour (0xff9eabc0));
-            addAndMakeVisible (knobs[k]); addAndMakeVisible (labels[k]);
-            knobs[k].onValueChange = [this] { saveValues(); updateLiveEffect(); };
-        }
-        for (auto* button : { &record, &open, &preview, &undo, &redo, &exportWav, &dragToDaw })
-        {
-            button->setLookAndFeel (&look);
-            button->setColour (TextButton::textColourOffId, Colours::white);
-            button->setColour (TextButton::textColourOnId, Colours::white);
-            addAndMakeVisible (*button);
-        }
-        record.setButtonText ("RECORD");
-        effects[0].setToggleState (true, dontSendNotification);
-        loadValues(); look.accent = fxColours[0]; updateColours();
 
-        record.onClick = [this]
+        for (int k = 0; k < PARAM_COUNT; ++k)
         {
-            if (! processor.isRecording)
+            knobs[k].setSliderStyle (Slider::RotaryHorizontalVerticalDrag);
+            knobs[k].setTextBoxStyle (Slider::TextBoxBelow, false, 82, 22);
+            knobs[k].setLookAndFeel (&look);
+            knobs[k].setColour (Slider::textBoxTextColourId, Colour (0xffe8eef8));
+            knobs[k].setColour (Slider::textBoxBackgroundColourId, Colour (0xff0a111d));
+            knobs[k].setColour (Slider::textBoxOutlineColourId, Colour (0xff34435c));
+            knobs[k].setColour (Slider::thumbColourId, fxColours[0]);
+            knobs[k].setColour (Slider::rotarySliderFillColourId, fxColours[0]);
+            labels[k].setJustificationType (Justification::centred);
+            labels[k].setColour (Label::textColourId, Colour (0xff9baac0));
+            labels[k].setFont (look.uiFont (11.0f, true));
+            addAndMakeVisible (knobs[k]);
+            addAndMakeVisible (labels[k]);
+            knobs[k].onValueChange = [this, k]
             {
-                processor.isPlaying = false; processor.capturedSamples = 0; processor.isRecording = true;
-                record.setButtonText ("STOP RECORDING"); return;
-            }
-            processor.isRecording = false; record.setButtonText ("RECORD");
-            const int count = processor.capturedSamples.load();
-            if (count < 64) return;
-            AudioBuffer<float> audio (2, count);
-            for (int ch = 0; ch < 2; ++ch) audio.copyFrom (ch, 0, processor.capture, ch, 0, count);
-            processor.setSource (std::move (audio), processor.hostRate);
-            selectionStart = selectionEnd = 0; activeRegionIndex = -1; repaint();
-        };
-        open.onClick = [this]
+                processor.edit.values[(size_t) processor.edit.activeEffect][(size_t) k] = (float) knobs[k].getValue();
+                repaint();
+            };
+        }
+
+        for (auto* b : { &record, &open, &preview, &apply, &undo, &redo, &bypass, &remove, &exportWav, &dragToDaw, &clearAll })
         {
-            chooser = std::make_unique<FileChooser> ("Open audio file", File(), "*.wav;*.aif;*.aiff;*.flac");
-            chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles,
-                [this] (const FileChooser& fc)
-                {
-                    AudioFormatManager manager; manager.registerBasicFormats();
-                    std::unique_ptr<AudioFormatReader> reader (manager.createReaderFor (fc.getResult()));
-                    if (reader == nullptr || reader->lengthInSamples < 1 || reader->lengthInSamples > reader->sampleRate * 600.0) return;
-                    AudioBuffer<float> audio (2, (int) reader->lengthInSamples);
-                    reader->read (&audio, 0, audio.getNumSamples(), 0, true, true);
-                    processor.setSource (std::move (audio), reader->sampleRate);
-                    selectionStart = selectionEnd = 0; activeRegionIndex = -1; repaint();
-                });
-        };
-        preview.onClick = [this]
+            b->setLookAndFeel (&look);
+            b->setColour (TextButton::textColourOffId, Colours::white);
+            b->setColour (TextButton::textColourOnId, Colours::white);
+            addAndMakeVisible (*b);
+        }
+
+        status.setColour (Label::textColourId, Colour (0xff8f9db2));
+        status.setFont (look.uiFont (10.5f, true));
+        status.setJustificationType (Justification::centredLeft);
+        addAndMakeVisible (status);
+
+        record.onClick = [this] { toggleRecord(); };
+        open.onClick = [this] { openAudio(); };
+        preview.onClick = [this] { togglePreview(); };
+        apply.onClick = [this]
         {
-            if (processor.isPlaying) { processor.isPlaying = false; return; }
-            { const SpinLock::ScopedLockType lock (processor.audioLock); processor.playPosition = 0.0; }
-            processor.isPlaying = true;
+            processor.applyEffect();
+            status.setText (processor.edit.regions.empty() ? "Select a region, then apply an effect." : "Effect rendered. Undo is available.", dontSendNotification);
+            syncControls();
+            repaint();
         };
-        undo.onClick = [this] { processor.undo(); repaint(); };
-        redo.onClick = [this] { processor.redo(); repaint(); };
-        exportWav.onClick = [this]
-        {
-            chooser = std::make_unique<FileChooser> ("Export processed WAV", File::getSpecialLocation (File::userMusicDirectory).getChildFile ("Kesit.wav"), "*.wav");
-            chooser->launchAsync (FileBrowserComponent::saveMode | FileBrowserComponent::warnAboutOverwriting,
-                [this] (const FileChooser& fc) { if (fc.getResult() != File()) writeWav (fc.getResult().withFileExtension ("wav")); });
-        };
+        undo.onClick = [this] { processor.undo(); syncControls(); repaint(); };
+        redo.onClick = [this] { processor.redo(); syncControls(); repaint(); };
+        bypass.onClick = [this] { processor.toggleSelectedLayer(); syncControls(); repaint(); };
+        remove.onClick = [this] { processor.removeSelectedLayer(); syncControls(); repaint(); };
+        clearAll.onClick = [this] { processor.clearLayers(); syncControls(); repaint(); };
+        exportWav.onClick = [this] { exportAudio(); };
         dragToDaw.addMouseListener (this, false);
+
+        syncControls();
     }
 
     ~KesitEditor() override
@@ -499,48 +809,137 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer
         dragToDaw.removeMouseListener (this);
         for (auto& b : effects) b.setLookAndFeel (nullptr);
         for (auto& k : knobs) k.setLookAndFeel (nullptr);
-        for (auto* b : { &record, &open, &preview, &undo, &redo, &exportWav, &dragToDaw }) b->setLookAndFeel (nullptr);
+        for (auto* b : { &record, &open, &preview, &apply, &undo, &redo, &bypass, &remove, &exportWav, &dragToDaw, &clearAll })
+            b->setLookAndFeel (nullptr);
         setLookAndFeel (nullptr);
     }
-    void saveValues() { for (int k = 0; k < 5; ++k) values[activeEffect][k] = (float) knobs[k].getValue(); }
-    void loadValues() { for (int k = 0; k < 5; ++k) knobs[k].setValue (values[activeEffect][k], dontSendNotification); }
 
-    void updateLiveEffect()
+    void syncControls()
     {
-        if (processor.source.getNumSamples() == 0 || selectionEnd - selectionStart < 64)
+        const int fx = jlimit (0, FX_COUNT - 1, processor.edit.activeEffect);
+        look.accent = fxColours[fx];
+        for (int i = 0; i < FX_COUNT; ++i)
+        {
+            effects[i].setToggleState (i == fx, dontSendNotification);
+            effects[i].setColour (TextButton::textColourOffId, i == fx ? fxColours[i] : Colours::white);
+        }
+
+        for (int k = 0; k < PARAM_COUNT; ++k)
+        {
+            labels[k].setText (paramLabels[fx][k], dontSendNotification);
+            double min = 0.0, max = 1.0, step = 0.01;
+            if (k == 1)
+            {
+                if (fx == 0) { min = -12.0; max = 12.0; step = 0.1; }
+                else if (fx == 1 || fx == 2 || fx == 4) { min = -12.0; max = 12.0; step = 0.1; }
+                else if (fx == 3) { min = 0.1; max = 8.0; step = 0.01; }
+                else if (fx == 5) { min = -20.0; max = 20.0; step = 0.1; }
+                else { min = -12.0; max = 12.0; step = 0.1; }
+            }
+            if (k == 4)
+            {
+                if (fx == 1 || fx == 2 || fx == 6) { min = 40.0; max = 240.0; step = 1.0; }
+                else if (fx == 3 || fx == 4 || fx == 5) { min = 0.1; max = 8.0; step = 0.01; }
+                else { min = 40.0; max = 240.0; step = 1.0; }
+            }
+            knobs[k].setRange (min, max, step);
+            const float value = processor.edit.values[(size_t) fx][(size_t) k];
+            knobs[k].setValue (jlimit (min, max, (double) value), dontSendNotification);
+            knobs[k].setColour (Slider::thumbColourId, fxColours[fx]);
+            knobs[k].setColour (Slider::rotarySliderFillColourId, fxColours[fx]);
+            knobs[k].setTextValueSuffix (k == 1 ? (fx == 5 ? " ct" : " st") : (k == 4 ? (fx == 1 || fx == 2 || fx == 6 ? " BPM" : " Hz") : ""));
+        }
+
+        const bool hasSelection = processor.edit.selectionEnd - processor.edit.selectionStart >= 64;
+        apply.setEnabled (hasSelection);
+        const bool hasLayer = processor.edit.selectedLayer >= 0 && processor.edit.selectedLayer < (int) processor.edit.regions.size();
+        bypass.setEnabled (hasLayer);
+        remove.setEnabled (hasLayer);
+        undo.setEnabled (! processor.undoStack.empty());
+        redo.setEnabled (! processor.redoStack.empty());
+        clearAll.setEnabled (! processor.edit.regions.empty());
+        status.setText (hasSelection ? "REGION SELECTED  /  READY TO APPLY" : "DRAG ACROSS THE WAVEFORM TO SELECT A REGION", dontSendNotification);
+    }
+
+    void toggleRecord()
+    {
+        if (! processor.isRecording.load())
+        {
+            processor.isPlaying.store (false);
+            processor.capturedSamples.store (0);
+            processor.isRecording.store (true);
+            record.setButtonText ("■  STOP");
+            status.setText ("RECORDING FROM DAW INPUT...", dontSendNotification);
             return;
-
-        Region updated { selectionStart, selectionEnd, activeEffect,
-            values[activeEffect][0], values[activeEffect][1], values[activeEffect][2],
-            values[activeEffect][3], values[activeEffect][4] };
-
-        if (activeRegionIndex < 0 || activeRegionIndex >= (int) processor.regions.size())
-        {
-            processor.rememberUndo();
-            processor.regions.push_back (updated);
-            activeRegionIndex = (int) processor.regions.size() - 1;
-        }
-        else
-        {
-            processor.regions[(size_t) activeRegionIndex] = updated;
         }
 
-        processor.render();
+        processor.isRecording.store (false);
+        const SpinLock::ScopedLockType lock (processor.captureLock);
+        const int count = processor.capturedSamples.load();
+        record.setButtonText ("●  RECORD");
+        if (count < 64) return;
+        AudioBuffer<float> audio (2, count);
+        for (int ch = 0; ch < 2; ++ch)
+            audio.copyFrom (ch, 0, processor.capture, ch, 0, count);
+        processor.setSource (std::move (audio), processor.hostRate);
+        syncControls();
         repaint();
     }
-    void updateColours()
+
+    void openAudio()
     {
-        look.accent = fxColours[activeEffect];
-        for (auto& knob : knobs)
-        {
-            knob.setColour (Slider::thumbColourId, look.accent);
-            knob.setColour (Slider::rotarySliderFillColourId, look.accent);
-            knob.setColour (Slider::rotarySliderOutlineColourId, Colour (0xff273247));
-        }
+        chooser = std::make_unique<FileChooser> ("Open audio file", File(), "*.wav;*.aif;*.aiff;*.flac");
+        chooser->launchAsync (FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles,
+            [this] (const FileChooser& fc)
+            {
+                const auto file = fc.getResult();
+                if (file == File()) return;
+                AudioFormatManager manager;
+                manager.registerBasicFormats();
+                std::unique_ptr<AudioFormatReader> reader (manager.createReaderFor (file));
+                if (reader == nullptr || reader->lengthInSamples < 1 || reader->lengthInSamples > reader->sampleRate * 600.0)
+                {
+                    status.setText ("Could not open this audio file (maximum length: 10 minutes).", dontSendNotification);
+                    return;
+                }
+
+                const int samples = (int) reader->lengthInSamples;
+                AudioBuffer<float> decoded (jmax (1, (int) reader->numChannels), samples);
+                reader->read (&decoded, 0, samples, 0, true, reader->numChannels > 1);
+                AudioBuffer<float> stereo (2, samples);
+                stereo.copyFrom (0, 0, decoded, 0, 0, samples);
+                stereo.copyFrom (1, 0, decoded, reader->numChannels > 1 ? 1 : 0, 0, samples);
+                processor.setSource (std::move (stereo), reader->sampleRate);
+                syncControls();
+                repaint();
+            });
     }
+
+    void togglePreview()
+    {
+        if (processor.isPlaying.load())
+        {
+            processor.isPlaying.store (false);
+            preview.setButtonText ("PREVIEW");
+            return;
+        }
+        if (processor.rendered.getNumSamples() == 0) return;
+        {
+            const SpinLock::ScopedLockType lock (processor.audioLock);
+            processor.playPosition = 0.0;
+        }
+        processor.isPlaying.store (true);
+        preview.setButtonText ("STOP PREVIEW");
+    }
+
     bool writeWav (const File& file)
     {
-        if (processor.rendered.getNumSamples() == 0) return false;
+        AudioBuffer<float> copy;
+        {
+            const SpinLock::ScopedLockType lock (processor.audioLock);
+            if (processor.rendered.getNumSamples() == 0) return false;
+            copy.makeCopyOf (processor.rendered);
+        }
         file.deleteFile();
         std::unique_ptr<FileOutputStream> stream (file.createOutputStream());
         if (stream == nullptr) return false;
@@ -548,131 +947,266 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer
         std::unique_ptr<AudioFormatWriter> writer (wav.createWriterFor (stream.get(), processor.sourceRate, 2, 24, {}, 0));
         if (writer == nullptr) return false;
         stream.release();
-        return writer->writeFromAudioSampleBuffer (processor.rendered, 0, processor.rendered.getNumSamples());
+        return writer->writeFromAudioSampleBuffer (copy, 0, copy.getNumSamples());
     }
+
+    void exportAudio()
+    {
+        chooser = std::make_unique<FileChooser> ("Export processed WAV",
+            File::getSpecialLocation (File::userMusicDirectory).getChildFile ("Kesit.wav"), "*.wav");
+        chooser->launchAsync (FileBrowserComponent::saveMode | FileBrowserComponent::warnAboutOverwriting,
+            [this] (const FileChooser& fc)
+            {
+                if (fc.getResult() == File()) return;
+                const bool ok = writeWav (fc.getResult().withFileExtension ("wav"));
+                status.setText (ok ? "WAV EXPORT COMPLETE." : "WAV EXPORT FAILED.", dontSendNotification);
+            });
+    }
+
     int sampleAt (int x) const
     {
         const int count = processor.source.getNumSamples();
-        if (count == 0) return 0;
-        return (int) ((double) jlimit (0, waveform.getWidth(), x - waveform.getX()) / waveform.getWidth() * count);
+        if (count <= 0 || waveform.getWidth() <= 0) return 0;
+        const int local = jlimit (0, waveform.getWidth(), x - waveform.getX());
+        return (int) ((double) local / waveform.getWidth() * count);
     }
+
     void mouseDown (const MouseEvent& e) override
     {
         if (e.eventComponent == this && waveform.contains (e.getPosition()))
-        { activeRegionIndex = -1; selectionStart = selectionEnd = sampleAt (e.x); repaint(); }
+        {
+            draggingSelection = true;
+            const int at = sampleAt (e.x);
+            processor.edit.selectionStart = processor.edit.selectionEnd = at;
+            processor.edit.selectedLayer = -1;
+            syncControls();
+            repaint();
+        }
     }
+
     void mouseDrag (const MouseEvent& e) override
     {
         if (e.eventComponent == &dragToDaw)
         {
             if (isDragAndDropActive() || e.getDistanceFromDragStart() < 6) return;
-            auto file = File::getSpecialLocation (File::userMusicDirectory).getChildFile ("Kesit");
-            file.createDirectory(); file = file.getNonexistentChildFile ("kesit", ".wav");
-            if (writeWav (file)) DragAndDropContainer::performExternalDragDropOfFiles ({ file.getFullPathName() }, false, this);
+            auto folder = File::getSpecialLocation (File::userMusicDirectory).getChildFile ("Kesit");
+            folder.createDirectory();
+            const auto file = folder.getNonexistentChildFile ("kesit", ".wav");
+            if (writeWav (file))
+                DragAndDropContainer::performExternalDragDropOfFiles ({ file.getFullPathName() }, false, this);
         }
-        else if (waveform.contains (e.getMouseDownPosition()))
+        else if (draggingSelection && waveform.contains (e.getMouseDownPosition()))
         {
-            activeRegionIndex = -1;
             const int a = sampleAt (e.getMouseDownX()), b = sampleAt (e.x);
-            selectionStart = jmin (a, b); selectionEnd = jmax (a, b); repaint();
+            processor.edit.selectionStart = jmin (a, b);
+            processor.edit.selectionEnd = jmax (a, b);
+            syncControls();
+            repaint();
         }
     }
+
+    void mouseUp (const MouseEvent& e) override
+    {
+        if (e.eventComponent == this) draggingSelection = false;
+    }
+
+    void drawPanel (Graphics& g, Rectangle<float> r, float radius = 16.0f)
+    {
+        g.setColour (Colour (0x55000000));
+        g.fillRoundedRectangle (r.translated (0.0f, 4.0f), radius);
+        g.setGradientFill (ColourGradient (Colour (0xff151f30), r.getX(), r.getY(),
+                                            Colour (0xff0b121e), r.getX(), r.getBottom(), false));
+        g.fillRoundedRectangle (r, radius);
+        g.setColour (Colour (0xff27364c));
+        g.drawRoundedRectangle (r, radius, 1.0f);
+    }
+
     void paint (Graphics& g) override
     {
-        const float sx = (float) getWidth() / 980.0f;
-        const float sy = (float) getHeight() / 720.0f;
-        const Colour bg (0xff070b12), panel (0xff101827), border (0xff263349), muted (0xff8997ad);
-        g.fillAll (bg);
+        const float sx = (float) getWidth() / 1100.0f;
+        const float sy = (float) getHeight() / 800.0f;
+        g.fillAll (Colour (0xff070b12));
         g.addTransform (AffineTransform::scale (sx, sy));
-        g.setGradientFill (ColourGradient (Colour (0xff141d2d), 0, 0, bg, 980, 720, false));
-        g.fillRect (getLocalBounds());
-        // Header
-        g.setColour (panel); g.fillRoundedRectangle (18.0f, 16.0f, 944.0f, 72.0f, 15.0f);
-        g.setColour (look.accent); g.fillRoundedRectangle (18.0f, 16.0f, 4.0f, 72.0f, 2.0f);
-        g.setColour (Colours::white); g.setFont (Font (30.0f, Font::bold)); g.drawText ("KESİT", 38, 25, 150, 34, Justification::centredLeft);
-        g.setColour (muted); g.setFont (Font (10.5f, Font::bold)); g.drawText ("VOCAL FX WORKSTATION     /     VST3", 40, 59, 300, 16, Justification::centredLeft);
-        g.setColour (look.accent); g.fillEllipse (350, 47, 7, 7);
-        g.setColour (muted); g.setFont (Font (10.0f));
-        g.drawText (processor.source.getNumSamples() > 0 ? "AUDIO LOADED" : "NO AUDIO LOADED", 364, 42, 130, 18, Justification::centredLeft);
-        float outputPeak = 0.0f;
-        const int renderedSamples = processor.rendered.getNumSamples();
-        for (int ch = 0; ch < processor.rendered.getNumChannels(); ++ch)
-            if (renderedSamples > 0)
-                outputPeak = jmax (outputPeak, processor.rendered.getMagnitude (ch, 0, renderedSamples));
-        const float peakDb = Decibels::gainToDecibels (outputPeak, -100.0f);
-        g.setColour (outputPeak >= 0.94f ? Colour (0xffffb454) : Colour (0xff9eabc0));
-        g.drawText ("OUTPUT PEAK  " + String (peakDb, 1) + " dBFS", 520, 42, 150, 18, Justification::centredLeft);
-        // Waveform panel (paint in the design coordinate system; mouse hit-area is scaled in resized()).
-        const Rectangle<int> waveDraw (24, 112, 932, 230);
-        g.setColour (panel); g.fillRoundedRectangle (waveDraw.toFloat(), 14.0f);
-        g.setColour (border); g.drawRoundedRectangle (waveDraw.toFloat(), 14.0f, 1.0f);
+
+        g.setGradientFill (ColourGradient (Colour (0xff111a29), 0.0f, 0.0f,
+                                            Colour (0xff060a11), 1100.0f, 800.0f, false));
+        g.fillRect (0, 0, 1100, 800);
+
+        // Subtle background geometry.
+        g.setColour (Colour (0x0d8cbcff));
+        for (int x = 0; x < 1100; x += 44) g.drawVerticalLine (x, 0.0f, 800.0f);
+        for (int y = 0; y < 800; y += 44) g.drawHorizontalLine (y, 0.0f, 1100.0f);
+
+        drawPanel (g, Rectangle<float> (20, 16, 1060, 78), 17.0f);
+        g.setColour (look.accent.withAlpha (0.18f));
+        g.fillRoundedRectangle (20, 16, 5, 78, 2.5f);
+        g.setColour (look.accent.withAlpha (0.12f));
+        g.fillEllipse (32, 28, 48, 48);
+        g.setColour (look.accent);
+        g.drawEllipse (32, 28, 48, 48, 1.2f);
+        g.setColour (Colours::white);
+        g.setFont (Font ("Bahnschrift SemiBold", 28.0f, Font::bold));
+        g.drawText ("K", 32, 31, 48, 42, Justification::centred);
+        g.setFont (Font ("Bahnschrift SemiBold", 28.0f, Font::bold));
+        g.drawText ("KESİT", 92, 25, 180, 36, Justification::centredLeft);
+        g.setColour (Colour (0xff9aa9bf));
+        g.setFont (Font ("Bahnschrift", 10.5f, Font::bold));
+        g.drawText ("VOCAL FX WORKSTATION     /     VST3", 94, 62, 290, 16, Justification::centredLeft);
+
+        g.setColour (look.accent);
+        g.fillEllipse (410, 48, 7, 7);
+        g.setColour (Colour (0xffa8b5c8));
+        g.setFont (Font ("Bahnschrift", 10.0f, Font::bold));
+        g.drawText (processor.source.getNumSamples() > 0 ? "AUDIO READY" : "WAITING FOR AUDIO",
+                    424, 42, 150, 18, Justification::centredLeft);
+
+        float peak = 0.0f;
+        if (processor.rendered.getNumSamples() > 0)
+            for (int ch = 0; ch < processor.rendered.getNumChannels(); ++ch)
+                peak = jmax (peak, processor.rendered.getMagnitude (ch, 0, processor.rendered.getNumSamples()));
+        const float peakDb = Decibels::gainToDecibels (peak, -100.0f);
+        g.setColour (peak > 0.985f ? Colour (0xffffb454) : Colour (0xffb9c5d7));
+        g.setFont (Font ("Bahnschrift", 11.0f, Font::bold));
+        g.drawText ("OUTPUT  " + String (peakDb, 1) + " dBFS", 590, 42, 145, 18, Justification::centredLeft);
+
+        // Waveform display.
+        const Rectangle<float> wave (24, 112, 1052, 270);
+        drawPanel (g, wave, 16.0f);
+        g.setColour (Colour (0xff8190a8));
+        g.setFont (Font ("Bahnschrift", 10.0f, Font::bold));
+        g.drawText ("WAVEFORM  /  SELECT A PHRASE", 42, 124, 330, 18, Justification::centredLeft);
+        g.setColour (Colour (0xff33445d));
+        g.drawHorizontalLine (247, 42.0f, 1058.0f);
+        g.drawVerticalLine (550, 151.0f, 352.0f);
+
         const int count = processor.rendered.getNumSamples();
-        if (count == 0)
+        if (count <= 0)
         {
-            g.setColour (muted); g.setFont (Font (16.0f));
-            g.drawText ("OPEN A WAV FILE OR RECORD AUDIO", waveDraw, Justification::centred);
+            g.setColour (Colour (0xff8b9ab0));
+            g.setFont (Font ("Bahnschrift", 15.0f, Font::bold));
+            g.drawText ("DROP IN A VOCAL / OPEN AUDIO / RECORD FROM YOUR DAW",
+                        wave.reduced (20.0f), Justification::centred);
         }
         else
         {
-            const float middle = (float) waveDraw.getCentreY();
-            g.setColour (look.accent.withAlpha (0.12f));
-            g.drawHorizontalLine ((int) middle, (float) waveDraw.getX() + 12, (float) waveDraw.getRight() - 12);
-            Path wave;
-            for (int x = 0; x < waveDraw.getWidth(); ++x)
+            const float laneTop[2] = { 155.0f, 253.0f };
+            const float laneHeight = 84.0f;
+            for (int ch = 0; ch < jmin (2, processor.rendered.getNumChannels()); ++ch)
             {
-                const int a = (int) ((int64) x * count / waveDraw.getWidth());
-                const int b = jmax (a + 1, (int) ((int64) (x + 1) * count / waveDraw.getWidth()));
-                const float peak = processor.rendered.getMagnitude (0, a, jmin (b - a, count - a));
-                const float h = jmax (1.0f, peak * (float) waveDraw.getHeight() * 0.43f);
-                wave.startNewSubPath ((float) waveDraw.getX() + x, middle - h);
-                wave.lineTo ((float) waveDraw.getX() + x, middle + h);
+                const float* data = processor.rendered.getReadPointer (ch);
+                for (int x = 0; x < 1012; ++x)
+                {
+                    const int a = (int) ((int64) x * count / 1012);
+                    const int b = jmax (a + 1, (int) ((int64) (x + 1) * count / 1012));
+                    float lo = 1.0f, hi = -1.0f;
+                    for (int i = a; i < jmin (b, count); ++i)
+                    {
+                        lo = jmin (lo, data[i]);
+                        hi = jmax (hi, data[i]);
+                    }
+                    const float center = laneTop[ch] + laneHeight * 0.5f;
+                    const float top = center - hi * laneHeight * 0.46f;
+                    const float bottom = center - lo * laneHeight * 0.46f;
+                    g.setColour (look.accent.withAlpha (ch == 0 ? 0.92f : 0.55f));
+                    g.drawLine (42.0f + x, top, 42.0f + x, jmax (top + 1.0f, bottom), 1.0f);
+                }
             }
-            g.setColour (look.accent.withAlpha (0.92f)); g.strokePath (wave, PathStrokeType (1.3f));
-            if (selectionEnd > selectionStart)
+
+            if (processor.edit.selectionEnd > processor.edit.selectionStart)
             {
-                const float sx = waveDraw.getX() + (float) selectionStart / count * waveDraw.getWidth();
-                const float sw = (float) (selectionEnd - selectionStart) / count * waveDraw.getWidth();
-                g.setColour (look.accent.withAlpha (0.17f)); g.fillRect (sx, (float) waveDraw.getY(), sw, (float) waveDraw.getHeight());
-                g.setColour (look.accent); g.drawVerticalLine ((int) sx, (float) waveDraw.getY(), (float) waveDraw.getBottom());
-                g.drawVerticalLine ((int) (sx + sw), (float) waveDraw.getY(), (float) waveDraw.getBottom());
+                const float x1 = 42.0f + (float) processor.edit.selectionStart / count * 1012.0f;
+                const float x2 = 42.0f + (float) processor.edit.selectionEnd / count * 1012.0f;
+                g.setColour (look.accent.withAlpha (0.16f));
+                g.fillRect (x1, 151.0f, x2 - x1, 201.0f);
+                g.setColour (look.accent);
+                g.drawLine (x1, 151.0f, x1, 352.0f, 1.5f);
+                g.drawLine (x2, 151.0f, x2, 352.0f, 1.5f);
+                g.fillRoundedRectangle (x1 - 3.0f, 151.0f, 6.0f, 10.0f, 2.0f);
+                g.fillRoundedRectangle (x2 - 3.0f, 151.0f, 6.0f, 10.0f, 2.0f);
             }
         }
-        // Effect selector and parameter card
-        g.setColour (muted); g.setFont (Font (10.5f, Font::bold));
-        g.drawText ("01  /  SELECT AN EFFECT", 24, 356, 260, 18, Justification::centredLeft);
-        g.setColour (look.accent); g.drawText (String (fxNames[activeEffect]), 790, 356, 166, 18, Justification::centredRight);
-        g.setColour (panel); g.fillRoundedRectangle (18.0f, 426.0f, 944.0f, 194.0f, 15.0f);
-        g.setColour (border); g.drawRoundedRectangle (18.0f, 426.0f, 944.0f, 194.0f, 15.0f, 1.0f);
-        g.setColour (muted); g.setFont (Font (10.5f, Font::bold)); g.drawText ("02  /  EFFECT PARAMETERS", 34, 438, 260, 18, Justification::centredLeft);
-        g.setColour (look.accent.withAlpha (0.7f)); g.fillRoundedRectangle (34.0f, 462.0f, 34.0f, 3.0f, 1.5f);
-        g.setColour (Colour (0xff718097)); g.setFont (Font (10.0f));
-        g.drawText ("Turn a knob or type a value into its number field.", 690, 438, 250, 18, Justification::centredRight);
-        // Footer note
-        g.setColour (Colour (0xff59677d)); g.setFont (Font (9.5f));
-        g.drawText ("SELECT A REGION  •  CHOOSE AN EFFECT  •  TURN A KNOB TO HEAR IT", 24, 685, 600, 14, Justification::centredLeft);
+
+        // Applied layer strip.
+        g.setColour (Colour (0xff9aa9bf));
+        g.setFont (Font ("Bahnschrift", 9.5f, Font::bold));
+        g.drawText ("LAYERS", 42, 356, 62, 14, Justification::centredLeft);
+        int layerX = 110;
+        for (int i = 0; i < (int) processor.edit.regions.size() && i < 12; ++i)
+        {
+            const auto& layer = processor.edit.regions[(size_t) i];
+            const Colour c = fxColours[layer.effect].withAlpha (layer.bypass ? 0.35f : 1.0f);
+            g.setColour (c.withAlpha (0.15f));
+            g.fillRoundedRectangle ((float) layerX, 354.0f, 92.0f, 19.0f, 5.0f);
+            g.setColour (i == processor.edit.selectedLayer ? c : Colour (0xff708098));
+            g.drawRoundedRectangle ((float) layerX, 354.0f, 92.0f, 19.0f, 5.0f, 1.0f);
+            g.setFont (Font ("Bahnschrift", 8.5f, Font::bold));
+            g.drawText (String (i + 1) + "  " + fxNames[layer.effect] + (layer.bypass ? "  OFF" : ""),
+                        layerX + 4, 355, 84, 16, Justification::centred);
+            layerX += 98;
+        }
+
+        // Effect selector.
+        g.setColour (Colour (0xffaab7ca));
+        g.setFont (Font ("Bahnschrift", 10.5f, Font::bold));
+        g.drawText ("01  /  EFFECT ENGINE", 26, 397, 250, 18, Justification::centredLeft);
+        g.setColour (look.accent);
+        g.drawText (fxDescriptions[processor.edit.activeEffect], 670, 397, 386, 18, Justification::centredRight);
+
+        // Parameter panel.
+        drawPanel (g, Rectangle<float> (20, 472, 1060, 218), 17.0f);
+        g.setColour (Colour (0xffaab7ca));
+        g.setFont (Font ("Bahnschrift", 10.5f, Font::bold));
+        g.drawText ("02  /  SOUND DESIGN", 40, 486, 240, 18, Justification::centredLeft);
+        g.setColour (look.accent.withAlpha (0.75f));
+        g.fillRoundedRectangle (40, 510, 38, 3, 1.5f);
+        g.setColour (Colour (0xff74839a));
+        g.setFont (Font ("Bahnschrift", 9.5f));
+        g.drawText ("PRECISION ROTARY CONTROLS  /  LIVE VALUES", 755, 486, 300, 18, Justification::centredRight);
+
+        // Footer / status.
+        g.setColour (Colour (0xff6f7f96));
+        g.setFont (Font ("Bahnschrift", 9.0f, Font::bold));
+        g.drawText ("SELECT  →  SHAPE  →  APPLY  →  PREVIEW", 26, 770, 420, 14, Justification::centredLeft);
+        g.setColour (look.accent.withAlpha (0.8f));
+        g.fillEllipse (1045, 773, 6, 6);
     }
+
     void resized() override
     {
-        const float sx = (float) getWidth() / 980.0f;
-        const float sy = (float) getHeight() / 720.0f;
-        waveform = Rectangle<int> (roundToInt (24 * sx), roundToInt (112 * sy),
-                                   roundToInt (932 * sx), roundToInt (230 * sy));
+        const float sx = (float) getWidth() / 1100.0f;
+        const float sy = (float) getHeight() / 800.0f;
         auto place = [sx, sy] (Component& c, int x, int y, int w, int h)
         {
             c.setBounds (roundToInt (x * sx), roundToInt (y * sy),
                          roundToInt (w * sx), roundToInt (h * sy));
         };
-        place (record, 690, 35, 122, 36); place (open, 826, 35, 116, 36);
-        for (int i = 0; i < FX_COUNT; ++i) place (effects[i], 24 + i * 134, 380, 124, 38);
-        for (int i = 0; i < 5; ++i)
+
+        place (record, 770, 37, 126, 38);
+        place (open, 910, 37, 144, 38);
+
+        for (int i = 0; i < FX_COUNT; ++i)
+            place (effects[i], 24 + i * 150, 423, 142, 40);
+
+        for (int i = 0; i < PARAM_COUNT; ++i)
         {
-            const int x = 58 + i * 178;
-            place (labels[i], x, 466, 112, 18);
-            place (knobs[i], x, 480, 112, 128);
+            const int x = 78 + i * 205;
+            place (labels[i], x, 518, 126, 20);
+            place (knobs[i], x, 535, 126, 132);
         }
-        place (preview, 24, 636, 112, 36); place (undo, 148, 636, 88, 36);
-        place (redo, 248, 636, 88, 36);
-        place (exportWav, 692, 636, 118, 36); place (dragToDaw, 824, 636, 118, 36);
+
+        place (preview, 24, 710, 104, 40);
+        place (apply, 138, 710, 124, 40);
+        place (undo, 276, 710, 82, 40);
+        place (redo, 370, 710, 82, 40);
+        place (bypass, 464, 710, 112, 40);
+        place (remove, 588, 710, 94, 40);
+        place (clearAll, 694, 710, 108, 40);
+        place (exportWav, 814, 710, 116, 40);
+        place (dragToDaw, 942, 710, 134, 40);
+        place (status, 26, 750, 900, 20);
+
+        waveform = Rectangle<int> (roundToInt (24 * sx), roundToInt (112 * sy),
+                                   roundToInt (1052 * sx), roundToInt (270 * sy));
     }
 };
 
