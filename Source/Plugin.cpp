@@ -17,23 +17,13 @@ constexpr int STATE_VERSION = 2;
 
 static String T (const char* s) { return String::fromUTF8 (s); }
 
-static Typeface::Ptr headingTypeface()
+static Typeface::Ptr uiTypeface()
 {
-    static auto face = Typeface::createSystemTypefaceFor (BinaryData::Oxanium_ttf, (size_t) BinaryData::Oxanium_ttfSize);
+    static auto face = Typeface::createSystemTypefaceFor (BinaryData::NotoSans_ttf, (size_t) BinaryData::NotoSans_ttfSize);
     return face;
 }
-static Typeface::Ptr bodyTypeface (bool bold = false)
-{
-    if (bold)
-    {
-        static auto face = Typeface::createSystemTypefaceFor (BinaryData::BarlowSemiBold_ttf, (size_t) BinaryData::BarlowSemiBold_ttfSize);
-        return face;
-    }
-    static auto face = Typeface::createSystemTypefaceFor (BinaryData::BarlowRegular_ttf, (size_t) BinaryData::BarlowRegular_ttfSize);
-    return face;
-}
-static Font headingFont (float size) { return Font (FontOptions (size).withTypeface (headingTypeface())); }
-static Font bodyFont (float size, bool bold = false) { return Font (FontOptions (size).withTypeface (bodyTypeface (bold))); }
+static Font headingFont (float size) { return Font (FontOptions (size).withTypeface (uiTypeface())); }
+static Font bodyFont (float size, bool = false) { return Font (FontOptions (size).withTypeface (uiTypeface())); }
 
 
 static const char* fxNames[FX_COUNT] =
@@ -386,6 +376,9 @@ struct KesitProcessor : AudioProcessor
     double hostRate = 44100.0, sourceRate = 44100.0, playPosition = 0.0;
     std::atomic<bool> isRecording { false }, isPlaying { false };
     std::atomic<int> capturedSamples { 0 };
+    std::atomic<int> startupSoundSamplesRemaining { 0 };
+    int startupSoundTotalSamples = 0;
+    double startupSoundPhase = 0.0;
 
     void prepareToPlay (double rate, int) override
     {
@@ -397,6 +390,12 @@ struct KesitProcessor : AudioProcessor
     }
 
     void releaseResources() override {}
+
+    void triggerStartupSound()
+    {
+        startupSoundTotalSamples = jmax (1, (int) std::round (hostRate * 1.15));
+        startupSoundSamplesRemaining.store (startupSoundTotalSamples);
+    }
 
     bool isBusesLayoutSupported (const BusesLayout& layout) const override
     {
@@ -426,23 +425,43 @@ struct KesitProcessor : AudioProcessor
             }
         }
 
-        if (! isPlaying.load())
-            return;
-
-        const SpinLock::ScopedTryLockType lock (audioLock);
-        if (! lock.isLocked())
-            return;
-
-        audio.clear();
-        for (int i = 0; i < count; ++i, playPosition += sourceRate / jmax (1.0, hostRate))
+        if (isPlaying.load())
         {
-            if (playPosition >= rendered.getNumSamples() - 1)
+            const SpinLock::ScopedTryLockType lock (audioLock);
+            if (lock.isLocked())
             {
-                isPlaying.store (false);
-                break;
+                audio.clear();
+                for (int i = 0; i < count; ++i, playPosition += sourceRate / jmax (1.0, hostRate))
+                {
+                    if (playPosition >= rendered.getNumSamples() - 1)
+                    {
+                        isPlaying.store (false);
+                        break;
+                    }
+                    for (int ch = 0; ch < jmin (2, audio.getNumChannels()); ++ch)
+                        audio.setSample (ch, i, readLinear (rendered.getReadPointer (ch), rendered.getNumSamples(), playPosition));
+                }
             }
-            for (int ch = 0; ch < jmin (2, audio.getNumChannels()); ++ch)
-                audio.setSample (ch, i, readLinear (rendered.getReadPointer (ch), rendered.getNumSamples(), playPosition));
+        }
+
+        // One-shot cinematic sub-bass logo sting, mixed into the plugin output.
+        int remaining = startupSoundSamplesRemaining.load();
+        if (remaining > 0 && startupSoundTotalSamples > 0)
+        {
+            for (int i = 0; i < count && remaining > 0; ++i, --remaining)
+            {
+                const double progress = 1.0 - (double) remaining / (double) startupSoundTotalSamples;
+                const double frequency = 66.0 - 24.0 * progress;
+                startupSoundPhase += MathConstants<double>::twoPi * frequency / jmax (1.0, hostRate);
+                if (startupSoundPhase >= MathConstants<double>::twoPi)
+                    startupSoundPhase -= MathConstants<double>::twoPi;
+                const float envelope = (float) std::pow (jmax (0.0, 1.0 - progress), 2.25);
+                const float bass = (float) (std::sin (startupSoundPhase) + 0.18 * std::sin (2.0 * startupSoundPhase))
+                                   * 0.14f * envelope;
+                for (int ch = 0; ch < audio.getNumChannels(); ++ch)
+                    audio.addSample (ch, i, bass);
+            }
+            startupSoundSamplesRemaining.store (remaining);
         }
     }
 
@@ -739,7 +758,17 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer, Timer
     Rectangle<int> waveform { 24, 112, 1052, 270 };
     bool draggingSelection = false;
     float rgbPhase = 0.0f;
-    int splashFrames = 72;
+    int splashFrames = 84;
+
+    void setMainInterfaceVisible (bool shouldShow)
+    {
+        for (auto& b : effects) b.setVisible (shouldShow);
+        for (auto& k : knobs) k.setVisible (shouldShow);
+        for (auto& l : labels) l.setVisible (shouldShow);
+        for (auto* b : { &record, &open, &preview, &apply, &undo, &redo, &bypass, &remove, &exportWav, &dragToDaw, &clearAll })
+            b->setVisible (shouldShow);
+        status.setVisible (shouldShow);
+    }
 
     const char* paramLabels[FX_COUNT][PARAM_COUNT] =
     {
@@ -835,6 +864,8 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer, Timer
         dragToDaw.addMouseListener (this, false);
 
         syncControls();
+        setMainInterfaceVisible (false);
+        processor.triggerStartupSound();
     }
 
     ~KesitEditor() override
@@ -852,7 +883,12 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer, Timer
     {
         rgbPhase += 0.012f;
         if (rgbPhase >= 1.0f) rgbPhase -= 1.0f;
-        if (splashFrames > 0) --splashFrames;
+        if (splashFrames > 0)
+        {
+            --splashFrames;
+            if (splashFrames == 0)
+                setMainInterfaceVisible (true);
+        }
         repaint();
     }
 
@@ -868,7 +904,7 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer, Timer
 
         for (int k = 0; k < PARAM_COUNT; ++k)
         {
-            labels[k].setText (paramLabels[fx][k], dontSendNotification);
+            labels[k].setText (T (paramLabels[fx][k]), dontSendNotification);
             double min = 0.0, max = 1.0, step = 0.01;
             if (k == 1)
             {
@@ -1079,6 +1115,47 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer, Timer
         for (int x = 0; x < 1100; x += 44) g.drawVerticalLine (x, 0.0f, 800.0f);
         for (int y = 0; y < 800; y += 44) g.drawHorizontalLine (y, 0.0f, 1100.0f);
 
+        if (splashFrames > 0)
+        {
+            const float progress = 1.0f - (float) splashFrames / 84.0f;
+            const float pulse = 0.5f + 0.5f * std::sin (progress * MathConstants<float>::twoPi * 2.0f);
+            const Colour cyan (0xff59d9ee);
+            const Colour violet (0xff9c7bff);
+            g.setColour (Colour (0xff0b1220).withAlpha (0.94f));
+            g.fillRect (0, 0, 1100, 800);
+            g.setColour (cyan.withAlpha (0.08f + pulse * 0.05f));
+            g.fillEllipse (300, 120, 500, 500);
+            g.setColour (violet.withAlpha (0.07f));
+            g.fillEllipse (390, 205, 320, 320);
+            g.setColour (Colour (0xff25364f));
+            g.drawRoundedRectangle (Rectangle<float> (350, 250, 400, 240), 26.0f, 1.0f);
+            g.setColour (cyan.withAlpha (0.8f));
+            g.drawRoundedRectangle (Rectangle<float> (350, 250, 400, 240), 26.0f, 1.2f);
+            g.setColour (Colours::white);
+            g.setFont (headingFont (70.0f));
+            g.drawText (T ("KESİT"), 350, 292, 400, 88, Justification::centred);
+            g.setColour (cyan);
+            g.setFont (bodyFont (21.0f, true));
+            g.drawText (T ("KESİT'e hoş geldin"), 300, 390, 500, 36, Justification::centred);
+            g.setColour (Colour (0xff9eacc2));
+            g.setFont (bodyFont (12.0f));
+            g.drawText (T ("VOKAL EFEKT İSTASYONU"), 300, 434, 500, 22, Justification::centred);
+            g.setColour (Colour (0xff8290a6));
+            g.setFont (bodyFont (10.0f));
+            g.drawText (T ("BAŞLATILIYOR"), 400, 466, 300, 18, Justification::centred);
+            g.setColour (Colour (0xff253147));
+            g.fillRoundedRectangle (420, 510, 260, 6.0f, 3.0f);
+            g.setColour (cyan);
+            g.fillRoundedRectangle (420, 510, 260.0f * progress, 6.0f, 3.0f);
+            g.setColour (Colour (0xffb7c6da));
+            g.setFont (bodyFont (10.0f, true));
+            g.drawText (String (roundToInt (progress * 100.0f)) + "%", 420, 526, 260, 18, Justification::centred);
+            g.setColour (Colour (0xff53647e));
+            g.setFont (bodyFont (9.0f));
+            g.drawText (T ("VOCAL FX  /  VERSION 1.0"), 400, 570, 300, 16, Justification::centred);
+            return;
+        }
+
         drawPanel (g, Rectangle<float> (20, 16, 1060, 78), 17.0f);
         g.setColour (look.accent.withAlpha (0.18f));
         g.fillRoundedRectangle (20, 16, 5, 78, 2.5f);
@@ -1223,39 +1300,7 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer, Timer
             g.strokePath (rim, PathStrokeType (2.0f, PathStrokeType::curved, PathStrokeType::rounded));
         }
 
-        // Short branded startup screen.
-        if (splashFrames > 0)
-        {
-            const float alpha = jmin (0.94f, splashFrames > 12 ? 0.94f : splashFrames / 12.0f * 0.94f);
-            g.setColour (Colour (0xff050811).withAlpha (alpha));
-            g.fillRect (0, 0, 1100, 800);
-            g.setColour (look.accent.withAlpha (alpha * 0.22f));
-            g.fillEllipse (390, 250, 320, 320);
-            g.setColour (look.accent.withAlpha (alpha));
-            g.drawEllipse (430, 290, 240, 240, 2.0f);
-            g.setColour (Colours::white.withAlpha (alpha));
-            g.setFont (headingFont (62.0f));
-            g.drawText ("KESİT", 350, 320, 400, 88, Justification::centred);
-            g.setColour (look.accent.withAlpha (alpha));
-            g.setFont (bodyFont (14.0f, true));
-            g.setFont (bodyFont (20.0f, true));
-            g.drawText ("KESİT'e hoş geldin", 300, 414, 500, 34, Justification::centred);
-            g.setFont (bodyFont (12.0f, true));
-            g.drawText ("VOCAL FX STUDIO  (VOKAL EFEKT STÜDYOSU)", 300, 454, 500, 22, Justification::centred);
-            g.setColour (Colour (0xff8290a6).withAlpha (alpha));
-            g.setFont (bodyFont (10.0f, false));
-            g.drawText ("YÜKLENİYOR  /  PLEASE WAIT", 400, 496, 300, 20, Justification::centred);
-            g.setColour (look.accent.withAlpha (alpha * 0.7f));
-            g.setColour (Colour (0xff253147).withAlpha (alpha));
-            g.fillRoundedRectangle (430, 532, 240, 5.0f, 2.5f);
-            g.setColour (look.accent.withAlpha (alpha));
-            g.fillRoundedRectangle (430, 532, 240.0f * (1.0f - splashFrames / 72.0f), 5.0f, 2.5f);
-            g.setFont (bodyFont (10.0f, true));
-            g.setColour (Colour (0xffa9b7cc).withAlpha (alpha));
-            g.drawText (String ((int) ((1.0f - splashFrames / 72.0f) * 100.0f)) + "%", 430, 546, 240, 16, Justification::centred);
-        }
-
-        // Footer / status.
+remove old overlay        // Footer / status.
         g.setColour (Colour (0xff6f7f96));
         g.setFont (bodyFont (9.0f, true));
         g.drawText ("SEÇ  →  AYARLA  →  UYGULA  →  DİNLE", 26, 770, 420, 14, Justification::centredLeft);
