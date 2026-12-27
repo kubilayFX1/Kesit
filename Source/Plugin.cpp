@@ -125,24 +125,27 @@ static void processRegion (AudioBuffer<float>& buffer, const Region& r, double s
                 {
                     // Modulation is expressed in seconds, then converted to samples.
                     // Amount zero is effectively dry; increasing Amount deepens the drift.
-                    const double wowDepth = 0.00012 + amount * 0.0010;
-                    const double flutterDepth = 0.000015 + amount * 0.00010;
+                    // Bipolar time modulation: the read head moves both ahead and
+                    // behind the dry position, avoiding the one-sided drift of the
+                    // previous implementation. Amount now controls an audible range
+                    // of wow/flutter as well as the tape blend.
+                    const double wowDepth = amount * 0.0020;       // up to 2 ms
+                    const double flutterDepth = amount * 0.00012;  // up to 0.12 ms
                     const double wow = std::sin (wowPhase) * wowDepth;
-                    const double flutter = std::sin (wowPhase * 8.7) * flutterDepth;
+                    const double flutter = std::sin (wowPhase * 11.3) * flutterDepth;
                     const double readPosition = jlimit (0.0, (double) length - 1.001,
                                                         (double) i + (wow + flutter) * sampleRate);
                     const float modulated = readLinear (input, length, readPosition);
                     tapeLow = tapeLpCoefficient * tapeLow + (1.0f - tapeLpCoefficient) * modulated;
 
-                    // Saturation is blended with the original instead of being added
-                    // on top of it, preventing the tape stage from creating a huge gain jump.
-                    const float saturationDrive = 1.0f + amount * 1.5f + drive * 2.0f;
+                    const float saturationDrive = 1.0f + amount * 2.0f + drive * 2.5f;
                     const float saturated = std::tanh (tapeLow * saturationDrive);
-                    const float tapeTone = tapeLow * (1.0f - amount * 0.22f) + saturated * (amount * 0.22f);
-                    const float wetMix = amount * (0.12f + drive * 0.08f);
+                    const float saturationMix = amount * 0.30f;
+                    const float tapeTone = tapeLow * (1.0f - saturationMix) + saturated * saturationMix;
+                    const float wetMix = amount * (0.28f + drive * 0.12f);
                     y = original * (1.0f - wetMix) + tapeTone * wetMix;
 
-                    wowPhase += MathConstants<double>::twoPi * (0.25 + amount * 0.65) / sampleRate;
+                    wowPhase += MathConstants<double>::twoPi * (0.35 + amount * 0.55) / sampleRate;
                     break;
                 }
 
