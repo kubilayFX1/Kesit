@@ -444,33 +444,43 @@ struct KesitProcessor : AudioProcessor
             }
         }
 
-        // Play the logo sting only over digital silence, never over a user's audio.
+        // Cinematic startup sting: intentionally mixed at a restrained level,
+        // so it remains audible when the plugin is inserted on an active vocal track.
         int remaining = startupSoundSamplesRemaining.load();
         if (remaining > 0 && startupSoundTotalSamples > 0)
         {
-            float inputPeak = 0.0f;
-            for (int ch = 0; ch < audio.getNumChannels(); ++ch)
-                inputPeak = jmax (inputPeak, audio.getMagnitude (ch, 0, count));
-
-            if (inputPeak > 0.0005f)
-                startupSoundSamplesRemaining.store (0);
-            else
+            for (int i = 0; i < count && remaining > 0; ++i, --remaining)
             {
-                for (int i = 0; i < count && remaining > 0; ++i, --remaining)
-                {
-                    const double progress = 1.0 - (double) remaining / (double) startupSoundTotalSamples;
-                    const double frequency = 66.0 - 24.0 * progress;
-                    startupSoundPhase += MathConstants<double>::twoPi * frequency / jmax (1.0, hostRate);
-                    if (startupSoundPhase >= MathConstants<double>::twoPi)
-                        startupSoundPhase -= MathConstants<double>::twoPi;
-                    const float envelope = (float) std::pow (jmax (0.0, 1.0 - progress), 2.25);
-                    const float bass = (float) (std::sin (startupSoundPhase) + 0.18 * std::sin (2.0 * startupSoundPhase))
-                                       * 0.14f * envelope;
-                    for (int ch = 0; ch < audio.getNumChannels(); ++ch)
-                        audio.addSample (ch, i, bass);
-                }
-                startupSoundSamplesRemaining.store (remaining);
+                const double progress = 1.0 - (double) remaining / (double) startupSoundTotalSamples;
+                const double sr = jmax (1.0, hostRate);
+                const double subFrequency = 76.0 - 34.0 * progress;
+                startupSoundPhase += MathConstants<double>::twoPi * subFrequency / sr;
+                if (startupSoundPhase >= MathConstants<double>::twoPi)
+                    startupSoundPhase -= MathConstants<double>::twoPi;
+
+                const float attack = (float) jmin (1.0, progress / 0.025);
+                const float tail = (float) std::pow (jmax (0.0, 1.0 - progress), 1.65);
+                const float bass = (float) (std::sin (startupSoundPhase)
+                                  + 0.22 * std::sin (2.0 * startupSoundPhase))
+                                  * 0.105f * attack * tail;
+
+                // A rising, filtered-sounding synth sweep adds motion without a harsh click.
+                const double sweepFrequency = 360.0 + 1750.0 * progress;
+                const float sweepEnvelope = (float) std::sin (MathConstants<double>::pi * progress)
+                                          * (1.0f - (float) progress * 0.35f);
+                const float sweep = (float) std::sin (MathConstants<double>::twoPi
+                                      * (360.0 * progress + 875.0 * progress * progress)
+                                      * 1.15) * 0.018f * sweepEnvelope;
+
+                // Short low impact at the beginning gives the logo reveal a defined hit.
+                const float impact = (float) std::sin (startupSoundPhase * 2.7)
+                                   * 0.035f * (float) std::exp (-progress * 34.0);
+
+                const float sting = bass + sweep + impact;
+                for (int ch = 0; ch < audio.getNumChannels(); ++ch)
+                    audio.addSample (ch, i, sting);
             }
+            startupSoundSamplesRemaining.store (remaining);
         }
     }
 
@@ -769,6 +779,7 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer, Timer
     float rgbPhase = 0.0f;
     int splashFrames = 132;
     int transitionFrames = 0;
+    Image transitionSnapshot;
 
     void setMainInterfaceVisible (bool shouldShow)
     {
@@ -900,6 +911,13 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer, Timer
             {
                 setMainInterfaceVisible (true);
                 transitionFrames = 27;
+
+                // Capture the clean workstation once, then animate that image into focus.
+                // Temporarily disable the transition while taking the snapshot.
+                const int savedTransition = transitionFrames;
+                transitionFrames = 0;
+                transitionSnapshot = createComponentSnapshot (getLocalBounds(), true, 1.0f);
+                transitionFrames = savedTransition;
             }
         }
         else if (transitionFrames > 0)
@@ -1362,21 +1380,43 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer, Timer
         g.drawText ("SELECT  →  SHAPE  →  APPLY  →  PREVIEW", 26, 770, 420, 14, Justification::centredLeft);
         g.setColour (look.accent.withAlpha (0.8f));
         g.fillEllipse (1045, 773, 6, 6);
-        // Cinematic hand-off: a red scan gate sweeps away to reveal the FX workstation.
-        if (transitionFrames > 0)
+        // Zoom-blur hand-off: layered enlarged snapshots collapse into a sharp interface.
+        if (transitionFrames > 0 && ! transitionSnapshot.isNull())
         {
-            const float p = 1.0f - (float) transitionFrames / 27.0f;
-            const float alpha = (1.0f - p) * 0.88f;
-            const float beamX = -260.0f + p * 1620.0f;
-            g.setColour (Colour (0xff07070b).withAlpha (alpha * 0.82f));
+            const float p = jlimit (0.0f, 1.0f, 1.0f - (float) transitionFrames / 27.0f);
+            const float ease = p * p * (3.0f - 2.0f * p);
+            const float zoom = 1.19f - 0.19f * ease;
+            const float cx = 550.0f, cy = 400.0f;
+
+            // Offset ghost passes imitate radial motion blur during the zoom.
+            for (int layer = 0; layer < 4; ++layer)
+            {
+                const float layerZoom = zoom + (3 - layer) * 0.018f;
+                const float width = 1100.0f * layerZoom;
+                const float height = 800.0f * layerZoom;
+                const float drift = (1.0f - ease) * (3 - layer) * 5.0f;
+                const float alpha = (1.0f - ease) * (0.045f + layer * 0.012f);
+                g.setOpacity (alpha);
+                g.drawImage (transitionSnapshot,
+                    Rectangle<float> (cx - width * 0.5f + drift, cy - height * 0.5f,
+                                       width, height),
+                    RectanglePlacement::stretchToFit);
+            }
+
+            const float finalAlpha = 0.22f + 0.78f * ease;
+            const float finalScale = 1.055f - 0.055f * ease;
+            const float finalWidth = 1100.0f * finalScale;
+            const float finalHeight = 800.0f * finalScale;
+            g.setOpacity (finalAlpha);
+            g.drawImage (transitionSnapshot,
+                Rectangle<float> (cx - finalWidth * 0.5f, cy - finalHeight * 0.5f,
+                                   finalWidth, finalHeight),
+                RectanglePlacement::stretchToFit);
+            g.setOpacity (1.0f);
+
+            // A restrained red flash ties the transition back to the splash palette.
+            g.setColour (Colour (0xffff294d).withAlpha ((1.0f - ease) * 0.10f));
             g.fillRect (0, 0, 1100, 800);
-            g.setGradientFill (ColourGradient (Colours::transparentBlack, beamX - 170.0f, 0.0f,
-                                                Colour (0xffff294d).withAlpha (alpha), beamX, 0.0f, false));
-            g.fillRect (0, 0, 1100, 800);
-            g.setColour (Colour (0xffff294d).withAlpha (alpha * 0.75f));
-            g.fillRect (roundToInt (beamX), 0, 3, 800);
-            g.setColour (Colours::white.withAlpha (alpha * 0.12f));
-            g.fillRect (roundToInt (beamX) + 4, 0, 1, 800);
         }
 
     }
