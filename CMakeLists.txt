@@ -5,22 +5,16 @@ include(FetchContent)
 FetchContent_Declare(JUCE GIT_REPOSITORY https://github.com/juce-framework/JUCE.git GIT_TAG 8.0.4)
 FetchContent_MakeAvailable(JUCE)
 
-# Bundle the display and UI typefaces so the plugin looks identical on every PC.
+# Bundle Noto Sans with broad Latin Extended coverage, including Turkish glyphs.
 set(KESIT_FONT_DIR "${CMAKE_BINARY_DIR}/KesitFonts")
 file(MAKE_DIRECTORY "${KESIT_FONT_DIR}")
 file(DOWNLOAD
-  "https://raw.githubusercontent.com/google/fonts/main/ofl/oxanium/Oxanium%5Bwght%5D.ttf"
-  "${KESIT_FONT_DIR}/Oxanium.ttf" STATUS OXANIUM_STATUS TLS_VERIFY ON)
+  "https://raw.githubusercontent.com/google/fonts/main/ofl/notosans/NotoSans%5Bwdth%2Cwght%5D.ttf"
+  "${KESIT_FONT_DIR}/NotoSans.ttf" STATUS NOTOSANS_STATUS TLS_VERIFY ON)
 file(DOWNLOAD
-  "https://raw.githubusercontent.com/google/fonts/main/ofl/barlow/Barlow-Regular.ttf"
-  "${KESIT_FONT_DIR}/BarlowRegular.ttf" STATUS BARLOW_REG_STATUS TLS_VERIFY ON)
-file(DOWNLOAD
-  "https://raw.githubusercontent.com/google/fonts/main/ofl/barlow/Barlow-SemiBold.ttf"
-  "${KESIT_FONT_DIR}/BarlowSemiBold.ttf" STATUS BARLOW_BOLD_STATUS TLS_VERIFY ON)
-file(DOWNLOAD
-  "https://raw.githubusercontent.com/google/fonts/main/ofl/barlow/OFL.txt"
+  "https://raw.githubusercontent.com/google/fonts/main/ofl/notosans/OFL.txt"
   "${KESIT_FONT_DIR}/OFL.txt" STATUS FONT_LICENSE_STATUS TLS_VERIFY ON)
-foreach(FONT_STATUS OXANIUM_STATUS BARLOW_REG_STATUS BARLOW_BOLD_STATUS FONT_LICENSE_STATUS)
+foreach(FONT_STATUS NOTOSANS_STATUS FONT_LICENSE_STATUS)
   list(GET ${FONT_STATUS} 0 FONT_RESULT)
   if(NOT FONT_RESULT EQUAL 0)
     message(FATAL_ERROR "KESIT font download failed: ${FONT_STATUS} = ${${FONT_STATUS}}")
@@ -28,9 +22,7 @@ foreach(FONT_STATUS OXANIUM_STATUS BARLOW_REG_STATUS BARLOW_BOLD_STATUS FONT_LIC
 endforeach()
 juce_add_binary_data(KesitFonts
   SOURCES
-    "${KESIT_FONT_DIR}/Oxanium.ttf"
-    "${KESIT_FONT_DIR}/BarlowRegular.ttf"
-    "${KESIT_FONT_DIR}/BarlowSemiBold.ttf"
+    "${KESIT_FONT_DIR}/NotoSans.ttf"
   HEADER_NAME BinaryData.h
   NAMESPACE BinaryData)
 
