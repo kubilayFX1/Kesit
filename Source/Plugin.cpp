@@ -685,7 +685,7 @@ struct KesitLookAndFeel : LookAndFeel_V4
 
     Font uiFont (float size, bool bold = false) const
     {
-        return Font ("Bahnschrift", size, bold ? Font::bold : Font::plain);
+        return Font (FontOptions (size).withName ("Bahnschrift").withStyle (bold ? "Bold" : "Regular"));
     }
 };
 
@@ -1043,18 +1043,18 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer
         g.setColour (look.accent);
         g.drawEllipse (32, 28, 48, 48, 1.2f);
         g.setColour (Colours::white);
-        g.setFont (Font ("Bahnschrift SemiBold", 28.0f, Font::bold));
+        g.setFont (Font (FontOptions (28.0f).withName ("Bahnschrift SemiBold").withStyle ("Bold")));
         g.drawText ("K", 32, 31, 48, 42, Justification::centred);
-        g.setFont (Font ("Bahnschrift SemiBold", 28.0f, Font::bold));
+        g.setFont (Font (FontOptions (28.0f).withName ("Bahnschrift SemiBold").withStyle ("Bold")));
         g.drawText ("KESİT", 92, 25, 180, 36, Justification::centredLeft);
         g.setColour (Colour (0xff9aa9bf));
-        g.setFont (Font ("Bahnschrift", 10.5f, Font::bold));
+        g.setFont (Font (FontOptions (10.5f).withName ("Bahnschrift").withStyle ("Bold")));
         g.drawText ("VOCAL FX WORKSTATION     /     VST3", 94, 62, 290, 16, Justification::centredLeft);
 
         g.setColour (look.accent);
         g.fillEllipse (410, 48, 7, 7);
         g.setColour (Colour (0xffa8b5c8));
-        g.setFont (Font ("Bahnschrift", 10.0f, Font::bold));
+        g.setFont (Font (FontOptions (10.0f).withName ("Bahnschrift").withStyle ("Bold")));
         g.drawText (processor.source.getNumSamples() > 0 ? "AUDIO READY" : "WAITING FOR AUDIO",
                     424, 42, 150, 18, Justification::centredLeft);
 
@@ -1064,14 +1064,14 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer
                 peak = jmax (peak, processor.rendered.getMagnitude (ch, 0, processor.rendered.getNumSamples()));
         const float peakDb = Decibels::gainToDecibels (peak, -100.0f);
         g.setColour (peak > 0.985f ? Colour (0xffffb454) : Colour (0xffb9c5d7));
-        g.setFont (Font ("Bahnschrift", 11.0f, Font::bold));
+        g.setFont (Font (FontOptions (11.0f).withName ("Bahnschrift").withStyle ("Bold")));
         g.drawText ("OUTPUT  " + String (peakDb, 1) + " dBFS", 590, 42, 145, 18, Justification::centredLeft);
 
         // Waveform display.
         const Rectangle<float> wave (24, 112, 1052, 270);
         drawPanel (g, wave, 16.0f);
         g.setColour (Colour (0xff8190a8));
-        g.setFont (Font ("Bahnschrift", 10.0f, Font::bold));
+        g.setFont (Font (FontOptions (10.0f).withName ("Bahnschrift").withStyle ("Bold")));
         g.drawText ("WAVEFORM  /  SELECT A PHRASE", 42, 124, 330, 18, Justification::centredLeft);
         g.setColour (Colour (0xff33445d));
         g.drawHorizontalLine (247, 42.0f, 1058.0f);
@@ -1081,7 +1081,7 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer
         if (count <= 0)
         {
             g.setColour (Colour (0xff8b9ab0));
-            g.setFont (Font ("Bahnschrift", 15.0f, Font::bold));
+            g.setFont (Font (FontOptions (15.0f).withName ("Bahnschrift").withStyle ("Bold")));
             g.drawText ("DROP IN A VOCAL / OPEN AUDIO / RECORD FROM YOUR DAW",
                         wave.reduced (20.0f).toNearestInt(), Justification::centred);
         }
@@ -1126,7 +1126,7 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer
 
         // Applied layer strip.
         g.setColour (Colour (0xff9aa9bf));
-        g.setFont (Font ("Bahnschrift", 9.5f, Font::bold));
+        g.setFont (Font (FontOptions (9.5f).withName ("Bahnschrift").withStyle ("Bold")));
         g.drawText ("LAYERS", 42, 356, 62, 14, Justification::centredLeft);
         int layerX = 110;
         for (int i = 0; i < (int) processor.edit.regions.size() && i < 12; ++i)
@@ -1137,7 +1137,7 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer
             g.fillRoundedRectangle ((float) layerX, 354.0f, 92.0f, 19.0f, 5.0f);
             g.setColour (i == processor.edit.selectedLayer ? c : Colour (0xff708098));
             g.drawRoundedRectangle ((float) layerX, 354.0f, 92.0f, 19.0f, 5.0f, 1.0f);
-            g.setFont (Font ("Bahnschrift", 8.5f, Font::bold));
+            g.setFont (Font (FontOptions (8.5f).withName ("Bahnschrift").withStyle ("Bold")));
             g.drawText (String (i + 1) + "  " + fxNames[layer.effect] + (layer.bypass ? "  OFF" : ""),
                         layerX + 4, 355, 84, 16, Justification::centred);
             layerX += 98;
@@ -1145,7 +1145,7 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer
 
         // Effect selector.
         g.setColour (Colour (0xffaab7ca));
-        g.setFont (Font ("Bahnschrift", 10.5f, Font::bold));
+        g.setFont (Font (FontOptions (10.5f).withName ("Bahnschrift").withStyle ("Bold")));
         g.drawText ("01  /  EFFECT ENGINE", 26, 397, 250, 18, Justification::centredLeft);
         g.setColour (look.accent);
         g.drawText (fxDescriptions[processor.edit.activeEffect], 670, 397, 386, 18, Justification::centredRight);
@@ -1153,17 +1153,17 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer
         // Parameter panel.
         drawPanel (g, Rectangle<float> (20, 472, 1060, 218), 17.0f);
         g.setColour (Colour (0xffaab7ca));
-        g.setFont (Font ("Bahnschrift", 10.5f, Font::bold));
+        g.setFont (Font (FontOptions (10.5f).withName ("Bahnschrift").withStyle ("Bold")));
         g.drawText ("02  /  SOUND DESIGN", 40, 486, 240, 18, Justification::centredLeft);
         g.setColour (look.accent.withAlpha (0.75f));
         g.fillRoundedRectangle (40, 510, 38, 3, 1.5f);
         g.setColour (Colour (0xff74839a));
-        g.setFont (Font ("Bahnschrift", 9.5f));
+        g.setFont (Font (FontOptions (9.5f).withName ("Bahnschrift")));
         g.drawText ("PRECISION ROTARY CONTROLS  /  LIVE VALUES", 755, 486, 300, 18, Justification::centredRight);
 
         // Footer / status.
         g.setColour (Colour (0xff6f7f96));
-        g.setFont (Font ("Bahnschrift", 9.0f, Font::bold));
+        g.setFont (Font (FontOptions (9.0f).withName ("Bahnschrift").withStyle ("Bold")));
         g.drawText ("SELECT  →  SHAPE  →  APPLY  →  PREVIEW", 26, 770, 420, 14, Justification::centredLeft);
         g.setColour (look.accent.withAlpha (0.8f));
         g.fillEllipse (1045, 773, 6, 6);
