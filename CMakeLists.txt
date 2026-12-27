@@ -12,15 +12,15 @@ file(DOWNLOAD
   "https://raw.githubusercontent.com/google/fonts/main/ofl/oxanium/Oxanium%5Bwght%5D.ttf"
   "${KESIT_FONT_DIR}/Oxanium.ttf" STATUS OXANIUM_STATUS TLS_VERIFY ON)
 file(DOWNLOAD
-  "https://raw.githubusercontent.com/google/fonts/main/ofl/rajdhani/Rajdhani-Regular.ttf"
-  "${KESIT_FONT_DIR}/Rajdhani-Regular.ttf" STATUS RAJDHANI_REG_STATUS TLS_VERIFY ON)
+  "https://raw.githubusercontent.com/google/fonts/main/ofl/barlow/Barlow-Regular.ttf"
+  "${KESIT_FONT_DIR}/Barlow-Regular.ttf" STATUS BARLOW_REG_STATUS TLS_VERIFY ON)
 file(DOWNLOAD
-  "https://raw.githubusercontent.com/google/fonts/main/ofl/rajdhani/Rajdhani-SemiBold.ttf"
-  "${KESIT_FONT_DIR}/Rajdhani-SemiBold.ttf" STATUS RAJDHANI_BOLD_STATUS TLS_VERIFY ON)
+  "https://raw.githubusercontent.com/google/fonts/main/ofl/barlow/Barlow-SemiBold.ttf"
+  "${KESIT_FONT_DIR}/Barlow-SemiBold.ttf" STATUS BARLOW_BOLD_STATUS TLS_VERIFY ON)
 file(DOWNLOAD
-  "https://raw.githubusercontent.com/google/fonts/main/ofl/rajdhani/OFL.txt"
+  "https://raw.githubusercontent.com/google/fonts/main/ofl/barlow/OFL.txt"
   "${KESIT_FONT_DIR}/OFL.txt" STATUS FONT_LICENSE_STATUS TLS_VERIFY ON)
-foreach(FONT_STATUS OXANIUM_STATUS RAJDHANI_REG_STATUS RAJDHANI_BOLD_STATUS FONT_LICENSE_STATUS)
+foreach(FONT_STATUS OXANIUM_STATUS BARLOW_REG_STATUS BARLOW_BOLD_STATUS FONT_LICENSE_STATUS)
   list(GET ${FONT_STATUS} 0 FONT_RESULT)
   if(NOT FONT_RESULT EQUAL 0)
     message(FATAL_ERROR "KESIT font download failed: ${FONT_STATUS} = ${${FONT_STATUS}}")
@@ -29,8 +29,8 @@ endforeach()
 juce_add_binary_data(KesitFonts
   SOURCES
     "${KESIT_FONT_DIR}/Oxanium.ttf"
-    "${KESIT_FONT_DIR}/Rajdhani-Regular.ttf"
-    "${KESIT_FONT_DIR}/Rajdhani-SemiBold.ttf"
+    "${KESIT_FONT_DIR}/Barlow-Regular.ttf"
+    "${KESIT_FONT_DIR}/Barlow-SemiBold.ttf"
   HEADER_NAME BinaryData.h
   NAMESPACE BinaryData)
 
