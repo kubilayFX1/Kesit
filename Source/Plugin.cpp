@@ -26,10 +26,10 @@ static Typeface::Ptr bodyTypeface (bool bold = false)
 {
     if (bold)
     {
-        static auto face = Typeface::createSystemTypefaceFor (BinaryData::Barlow_SemiBold_ttf, (size_t) BinaryData::Barlow_SemiBold_ttfSize);
+        static auto face = Typeface::createSystemTypefaceFor (BinaryData::BarlowSemiBold_ttf, (size_t) BinaryData::BarlowSemiBold_ttfSize);
         return face;
     }
-    static auto face = Typeface::createSystemTypefaceFor (BinaryData::Barlow_Regular_ttf, (size_t) BinaryData::Barlow_Regular_ttfSize);
+    static auto face = Typeface::createSystemTypefaceFor (BinaryData::BarlowRegular_ttf, (size_t) BinaryData::BarlowRegular_ttfSize);
     return face;
 }
 static Font headingFont (float size) { return Font (FontOptions (size).withTypeface (headingTypeface())); }
