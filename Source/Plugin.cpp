@@ -1207,9 +1207,10 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer, Timer
         }
         else
         {
+            const int count = processor.rendered.getNumSamples();
             const float laneTop[2] = { 155.0f, 253.0f };
             const float laneHeight = 84.0f;
-            for (int ch = 0; ch < jmin (2, processor.rendered.getNumChannels()); ++ch)
+            for (int ch = 0; count > 0 && ch < jmin (2, processor.rendered.getNumChannels()); ++ch)
             {
                 const float* data = processor.rendered.getReadPointer (ch);
                 for (int x = 0; x < 1012; ++x)
@@ -1230,7 +1231,7 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer, Timer
                 }
             }
 
-            if (processor.edit.selectionEnd > processor.edit.selectionStart)
+            if (count > 0 && processor.edit.selectionEnd > processor.edit.selectionStart)
             {
                 const float x1 = 42.0f + (float) processor.edit.selectionStart / count * 1012.0f;
                 const float x2 = 42.0f + (float) processor.edit.selectionEnd / count * 1012.0f;
