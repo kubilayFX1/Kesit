@@ -570,22 +570,22 @@ struct KesitEditor : AudioProcessorEditor, DragAndDropContainer
         if (count == 0)
         {
             g.setColour (muted); g.setFont (Font (16.0f));
-            g.drawText ("OPEN A WAV FILE OR RECORD AUDIO", waveform, Justification::centred);
+            g.drawText ("OPEN A WAV FILE OR RECORD AUDIO", waveDraw, Justification::centred);
         }
         else
         {
-            const float middle = (float) waveform.getCentreY();
+            const float middle = (float) waveDraw.getCentreY();
             g.setColour (look.accent.withAlpha (0.12f));
             g.drawHorizontalLine ((int) middle, (float) waveDraw.getX() + 12, (float) waveDraw.getRight() - 12);
             Path wave;
             for (int x = 0; x < waveDraw.getWidth(); ++x)
             {
-                const int a = (int) ((int64) x * count / waveform.getWidth());
-                const int b = jmax (a + 1, (int) ((int64) (x + 1) * count / waveform.getWidth()));
+                const int a = (int) ((int64) x * count / waveDraw.getWidth());
+                const int b = jmax (a + 1, (int) ((int64) (x + 1) * count / waveDraw.getWidth()));
                 const float peak = processor.rendered.getMagnitude (0, a, jmin (b - a, count - a));
-                const float h = jmax (1.0f, peak * (float) waveform.getHeight() * 0.43f);
+                const float h = jmax (1.0f, peak * (float) waveDraw.getHeight() * 0.43f);
                 wave.startNewSubPath ((float) waveDraw.getX() + x, middle - h);
-                wave.lineTo ((float) waveform.getX() + x, middle + h);
+                wave.lineTo ((float) waveDraw.getX() + x, middle + h);
             }
             g.setColour (look.accent.withAlpha (0.92f)); g.strokePath (wave, PathStrokeType (1.3f));
             if (selectionEnd > selectionStart)
